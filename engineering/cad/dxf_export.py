@@ -396,9 +396,11 @@ def export_dxf(
         )
         text_h = max(8.0, min(60.0, span_ref * 0.012))
         for ann in annotations:
+            if ann.get("recommended") is False:
+                continue
             kind = ann.get("kind")
             lbl = str(ann.get("label") or "")
-            if kind == "linear":
+            if kind in ("linear", "dim"):
                 p1 = ann.get("p1") or [0.0, 0.0]
                 p2 = ann.get("p2") or [0.0, 0.0]
                 x1, y1 = float(p1[0]), float(p1[1])

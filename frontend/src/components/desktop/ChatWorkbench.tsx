@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Eye,
   Loader2,
+  Pause,
   Play,
   Workflow,
   ShieldCheck,
@@ -16,7 +17,6 @@ import {
   Waves,
 } from 'lucide-react';
 import type {
-  AgentMode,
   AgentModels,
   AgentRole,
   Design,
@@ -24,13 +24,13 @@ import type {
   ReasoningDepth,
   RunSnapshot,
   RunStatus,
+  ScriptParamDef,
   SimulationJobResponse,
   SimulationMetrics,
   ToolProgressItem,
 } from '../../types';
 import type { AgentBoardEntry } from '../../hooks/useAgentBoard';
 import { ClarificationCard, parseClarification } from '../../ClarificationCard';
-import { AgentModePicker } from '../AgentModePicker';
 import { AgentRunCard } from '../AgentRunCard';
 import { AgentTraceDialog } from '../AgentTraceDialog';
 import { MarkdownMessage } from '../MarkdownMessage';
@@ -53,6 +53,7 @@ export interface ChatWorkbenchProps {
   projectRuns: ProjectRunItem[];
   liveRun: RunSnapshot | null;
   liveRunDesign: Design | null;
+  liveParamDefs?: ScriptParamDef[] | null;
   liveJob: SimulationJobResponse | null;
   liveTools: ToolProgressItem[];
   liveUserMessage: string;
@@ -65,6 +66,8 @@ export interface ChatWorkbenchProps {
   onDraftChange: (text: string) => void;
   onSendPrompt: (text: string) => Promise<boolean | void> | boolean | void;
   onCancelRun: () => Promise<void> | void;
+  onSignalRun?: (kind: 'steer' | 'pause' | 'resume', message?: string) => Promise<void> | void;
+  onCheckoutRevision?: (runId: string, rev: number) => void;
   onLiveDecision: (decision: 'approve' | 'reject') => void;
   onEditParams: () => void;
   modelConfigs: ModelConfigPublic[];
@@ -74,9 +77,6 @@ export interface ChatWorkbenchProps {
   onSelectReasoningDepth: (depth: ReasoningDepth) => void;
   onOpenModelSettings: () => void;
   supportsMultiAgent: boolean;
-  availableAgentModes: AgentMode[];
-  agentMode: AgentMode;
-  onSelectAgentMode: (mode: AgentMode) => void;
   agentModels: AgentModels;
   invalidAgentRoles: AgentRole[];
   onOpenRoleSettings: () => void;
@@ -94,6 +94,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   projectRuns,
   liveRun,
   liveRunDesign,
+  liveParamDefs,
   liveJob,
   liveTools,
   liveUserMessage,
@@ -106,6 +107,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   onDraftChange,
   onSendPrompt,
   onCancelRun,
+  onSignalRun,
+  onCheckoutRevision,
   onLiveDecision,
   onEditParams,
   modelConfigs,
@@ -115,9 +118,6 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   onSelectReasoningDepth,
   onOpenModelSettings,
   supportsMultiAgent,
-  availableAgentModes,
-  agentMode,
-  onSelectAgentMode,
   agentModels,
   invalidAgentRoles,
   onOpenRoleSettings,
@@ -290,10 +290,22 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   }, [liveRun]);
 
   const [traceRun, setTraceRun] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
   useEffect(() => setTraceRun(null), [projectId]);
+  useEffect(() => {
+    if (!isRunning) setPaused(false);
+  }, [isRunning, liveRun?.id]);
+  const canHotSteer = Boolean(isRunning && liveRun?.status === 'parsing' && onSignalRun);
   const handleSubmit = () => {
     const clean = draftText.trim();
-    if (!clean || isRunning) return;
+    if (!clean) return;
+    if (canHotSteer) {
+      onDraftChange('');
+      setPaused(false);
+      void onSignalRun!('steer', clean);
+      return;
+    }
+    if (isRunning) return;
     onDraftChange('');
     void onSendPrompt(clean);
   };
@@ -440,7 +452,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   : run.status === 'rejected'
                   ? '该参数方案已拒绝。'
                   : run.status === 'failed'
-                  ? '该轮任务执行异常结束，可展开协作记录查看详情。'
+                  ? '该轮任务执行异常结束，可展开执行记录查看详情。'
                   : run.status === 'awaiting_confirmation'
                   ? '该轮参数方案未确认。'
                   : null
@@ -483,6 +495,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                               runStatus: run.status as RunStatus,
                             })
                           }
+                          onCheckoutRevision={onCheckoutRevision}
                         />
                       )}
                       {cleanAnswer ? (
@@ -523,6 +536,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 <div className="flex flex-col gap-2.5 pl-1">
                   {supportsMultiAgent && (
                     <AgentRunCard
+                      key={liveRun.id}
                       runId={liveRun.id}
                       board={getAgentBoardEntry(liveRun.id)?.board ?? null}
                       loading={Boolean(getAgentBoardEntry(liveRun.id)?.loading)}
@@ -539,6 +553,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                           runStatus: liveRun.status,
                         })
                       }
+                      onCheckoutRevision={onCheckoutRevision}
                     />
                   )}
 
@@ -628,9 +643,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       </div>
 
                       <div className="divide-y divide-[var(--border)] px-3">
-                        {designToParamRows(cardDesign).map((row) => (
+                        {designToParamRows(
+                          cardDesign,
+                          liveRun.pending?.preview?.param_defs ?? liveParamDefs
+                        ).map((row, idx) => (
                           <div
-                            key={row.label}
+                            key={`${row.label}-${idx}`}
                             className="flex items-start justify-between gap-3 py-1.5 text-[12px]"
                           >
                             <span className="shrink-0 whitespace-nowrap text-[var(--text-2)]">{row.label}</span>
@@ -761,19 +779,22 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         : '已触发单轮步数保护（默认 30 步，并非 API 欠费），可分步提交或调低思考深度后重试。';
                     } else if (code === 'MODEL_MAX_TOKENS') {
                       title = '模型单次输出达到长度上限';
-                      detail = '建议将左下角「思考深度」调低为「低思考 / 关闭思考」，或在「设置 → 模型连接」调大最大输出量后重试。';
+                      detail = '建议将左下角「思考深度」调低为「低思考 / 关闭思考」，或在「设置 → 模型」调大最大输出量后重试。';
                     } else if (code === 'MODEL_TIMEOUT') {
                       title = '模型接口响应超时';
                       detail = '上游模型响应过慢或网络波动，请稍后重试，或切换响应更快的模型。';
+                    } else if (code === 'MODEL_INSUFFICIENT_BALANCE') {
+                      title = '模型接口余额不足或欠费 (402)';
+                      detail = '当前模型接口账户余额不足，请充值后重试，或在「设置 → 模型」切换其他可用接口。';
                     } else if (code === 'MODEL_RATE_LIMITED') {
                       title = '模型接口限流或套餐额度受限';
-                      detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型连接」切换其他可用接口。';
+                      detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型」切换其他可用接口。';
                     } else if (code === 'MODEL_AUTH_FAILED') {
                       title = '模型接口鉴权失败或无权限';
-                      detail = '请检查「设置 → 模型连接」中的 API Key，以及当前 Key 是否已开通所选模型权限。';
+                      detail = '请检查「设置 → 模型」中的 API Key，以及当前 Key 是否已开通所选模型权限。';
                     } else if (code === 'MODEL_NOT_CONFIGURED') {
                       title = '尚未配置可用模型连接';
-                      detail = '请先在「设置 → 模型连接」添加并测试至少一个可用接口。';
+                      detail = '请先在「设置 → 模型」添加并测试至少一个可用接口。';
                     } else if (code === 'MODEL_CONNECTION_ERROR' || code === 'MODEL_UPSTREAM_ERROR' || code === 'MODEL_REQUEST_FAILED') {
                       title = '模型服务通信异常';
                       detail = '上游接口返回临时错误或流式连接中断，可直接重试或切换备用接口。';
@@ -923,25 +944,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 handleSubmit();
               }
             }}
-            placeholder="描述微流控芯片拓扑、微米尺寸或仿真目标（Enter 发送，Shift+Enter 换行）…"
+            placeholder={
+              canHotSteer
+                ? '运行中可随时补充或调整要求，发送后立即生效'
+                : '描述你想设计的微流控芯片，如流道结构、尺寸或仿真需求'
+            }
             className="block max-h-[160px] min-h-[54px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           />
 
           <div className="flex items-end justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              {availableAgentModes.length > 0 && (
-                <AgentModePicker
-                  availableModes={availableAgentModes}
-                  value={agentMode}
-                  onChange={onSelectAgentMode}
-                  disabled={isRunning}
-                  agentModels={agentModels}
-                  invalidRoles={invalidAgentRoles}
-                  onOpenRoleSettings={onOpenRoleSettings}
-                  placement="up"
-                />
-              )}
-
               <ModelPicker
                 modelConfigs={modelConfigs}
                 value={selectedModelConfigId}
@@ -951,18 +963,18 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               />
 
               <select
-                aria-label="思考深度"
-                title="调节模型推理链深度：先画整体草图建议用「关闭思考」或「低思考」省额度，复杂细节精修时再切「中/高思考」"
+                aria-label="模型思考深度"
+                title="控制单个大模型自身的思维链长度（与设置中的「Agent 审查强度」相互独立）"
                 value={reasoningDepth}
                 disabled={isRunning}
                 onChange={(e) => onSelectReasoningDepth(e.target.value as ReasoningDepth)}
                 className="h-7 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 text-[11px] font-medium text-[var(--text-2)] outline-none transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-50"
               >
-                <option value="auto">思考:自动</option>
-                <option value="off">关闭思考</option>
-                <option value="low">低思考</option>
-                <option value="medium">中思考</option>
-                <option value="high">高思考</option>
+                <option value="auto">模型思考:自动</option>
+                <option value="off">模型思考:关</option>
+                <option value="low">模型思考:低</option>
+                <option value="medium">模型思考:中</option>
+                <option value="high">模型思考:高</option>
               </select>
 
               {supportsMultiAgent && (() => {
@@ -973,7 +985,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     onClick={onOpenRoleSettings}
                     title={
                       hasVisionOverride
-                        ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
+                        ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理智能体配置）'
                         : '尚未配置图纸复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
                     }
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors"
@@ -1009,18 +1021,47 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center">
+            <div className="flex shrink-0 items-center gap-1.5">
               {isRunning ? (
-                <button
-                  type="button"
-                  disabled={!canCancel}
-                  onClick={() => void onCancelRun()}
-                  aria-label="停止当前任务"
-                  title={cancelling ? '正在停止…' : '停止整轮任务'}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border-0 bg-[var(--danger)] text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-40"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                </button>
+                <>
+                  {canHotSteer && draftText.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleSubmit}
+                      aria-label="发送补充要求"
+                      title="运行中即时补充要求 (Enter)"
+                      className="fc-brand-cta flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[11px] font-medium"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                      <span>插话</span>
+                    </button>
+                  )}
+                  {canHotSteer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !paused;
+                        setPaused(next);
+                        void onSignalRun!(next ? 'pause' : 'resume');
+                      }}
+                      aria-label={paused ? '继续执行' : '暂停进程'}
+                      title={paused ? '继续当前任务' : '暂停当前任务'}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] transition-colors hover:bg-[var(--surface-hover)]"
+                    >
+                      {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!canCancel}
+                    onClick={() => void onCancelRun()}
+                    aria-label="停止当前任务"
+                    title={cancelling ? '正在停止…' : '停止整轮任务'}
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border-0 bg-[var(--danger)] text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

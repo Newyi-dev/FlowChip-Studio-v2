@@ -17,6 +17,8 @@ For complex, multi-chamber, closely-spaced, or boolean microfluidic geometries (
 #### Exact `ChipBuilder` API Signatures (all units in μm)
 Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `serpentine`, `bifurcation_tree`, `gradient_tree`, `pillar_array`, `spiral`, `tesla_valve`.
 - `chip.set_height(height_um)` and optional `chip.set_fillet(radius_um)`
+- `chip.param(key, default, label="中文名", unit="μm", min=..., max=...) -> float` — **declare user-editable parametric variables** (e.g. `d_in = chip.param("inlet_diameter", 1000, label="入口孔径")`, `w_lead = chip.param("lead_width", 400, label="入口主流道宽")`, `l_lead = chip.param("lead_length", 600, label="入口引出段长")`). Values are exposed in the right-hand Parameter Panel so users can adjust dimensions and rebuild instantly with zero LLM calls!
+- `chip.dim(p1, p2, label="窄缝 10×30 μm", offset=0.0)` / `chip.dim_angle(vertex, p1, p2, label="楔角 60°", radius=25.0)` — attach 2D/DXF engineering linear & angle dimension callouts for critical features (micro-scale dims fold automatically at 100% overview and reveal on zoom).
 - `chip.rect(width, height, center=(cx, cy), corner_radius=0.0, angle_deg=0.0, add=True) -> ShapeRef`
   - **NOTE**: `width` is along X (length), `height` is along Y (transverse span)!
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`
@@ -28,7 +30,14 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
 - `chip.taper(p1, p2, width_start, width_end, cap="flat")` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
+- **CAD Transform Primitives (Mirror / Array / Offset / Rotate)**:
+  - `chip.mirror(obj, axis="y"|"x", origin=0.0, add=True) -> ShapeRef` — mirrors a shape AND its `.inlets`/`.outlets` anchors (`axis="y"` = left-right across `x=origin`; `axis="x"` = top-bottom across `y=origin`).
+  - `chip.mirror_layer(axis="y"|"x", origin=0.0)` — mirrors the **ENTIRE active layer** (all fluid solids + subtracted cuts + well masks) in one line for guaranteed 100% left-right or top-bottom symmetry!
+  - `chip.array_2d(obj, count_x, count_y, pitch_x, pitch_y, add=True) -> ShapeRef` / `chip.polar_array(obj, count, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` then `chip.subtract(...)` for obstacle arrays).
+  - `chip.offset_shape(obj, distance, join="round"|"miter"|"bevel", add=False) -> ShapeRef` (positive = expand, negative = shrink) / `chip.rotate_shape(obj, angle_deg, origin=(cx, cy), add=True) -> ShapeRef` (preserves rotated anchors) / `shape.translate(dx, dy)` / `anchor.offset(dx, dy)`.
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
+- `chip.attach_port(name, target, width=400, length=600, diameter=1000, direction="left"|"right"|"up"|"down"|"auto") -> ShapeRef` — **recommended one-line kernel syscall** that draws a watertight lead channel of exact net straight `length` outside the well rim, adds the circular well, and calls `mark_inlet`/`mark_outlet` automatically (guarantees exact symmetric inlet/outlet lead lengths with zero manual coordinate math!).
+- `chip.manifold_collector(anchors, width=400, branch_width=50, offset=0, direction="right"|"left"|"up"|"down") -> ShapeRef` — **one-line kernel syscall** that merges N parallel branch endpoints cleanly into a single constant-width collector bus bar with zero corner notches and exposes `.outlets[0]` at the outer midpoint (ready for `chip.attach_port("outlet", bus.outlets[0], ...)`).
 
 #### Multi-Layer Stackable Organ-on-a-Chip API (2.5D / 3D Z-Stacking)
 When the user requests a **stacked / multi-layer chip** (e.g., dual-layer lung/gut/BBB Organ-on-a-Chip, porous membrane sandwich, or 3D via-interconnected layers):
@@ -94,4 +103,4 @@ def build(chip: ChipBuilder):
 3. **Single connected fluid domain**: The final domain MUST be one connected polygon (no floating islands or dangling dead-end branches) after `subtract()`.
 4. **Clean port geometry**: Every external inlet/outlet well MUST connect to the main fluid domain via `chip.channel(...)`, be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`, and keep at least 100 μm edge-to-edge clearance between distinct port wells (`center_distance >= r1 + r2 + 100`).
 5. **Obstacles require `add=False`**: Always pass `add=False` when creating shapes to pass to `chip.subtract(...)`.
-6. **Chip-specific `key_params`**: ALWAYS fill `key_params` with 3–8 concise Chinese parameter name → value pairs tailored to this chip (excluding `通道高度` and `芯片拓扑`, which are shown automatically).
+6. **Parametric controls (`chip.param`)**: Declare key tunable dimensions with `chip.param(key, default, label="中文名", min=..., max=...)` inside `def build(chip)` so the UI exposes live 0-token parameter sliders/inputs; do NOT duplicate those values in `key_params` (leave `key_params` empty when `chip.param` is used).

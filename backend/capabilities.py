@@ -49,8 +49,8 @@ def capability_boundaries(role: str = "main") -> str:
     unsup_phys = "、".join(caps["unsupported_physics"])
 
     ann_line = (
-        "- **非流体工程尺寸标注已支持**：`ChipBuilder` 提供 `chip.annotate_dim(p1, p2, label=None, offset=0)` 与 "
-        "`chip.annotate_angle(vertex, p1, p2, label=None, radius=25)`（独立非流体层，绝不混入流体域或 COMSOL，导出到 DXF 独立 `ANNOTATIONS` 图层）。"
+        "- **非流体工程尺寸标注已支持（内核特征树自动生成）**：内核自动从几何图元提取完整工程尺寸（分流树各级宽/跨度、分支间距、过渡段、窄缝、腔室、障碍物及角度、微柱），"
+        "并在前端提供用户勾选；仅需对跨组件自定义间距按需补充 `chip.dim(p1, p2, label=None, offset=0)` / `chip.dim_angle(...)`（绝不混入流体域或 COMSOL，导出到 DXF 独立 `ANNOTATIONS` 图层）。"
         if caps["dim_annotations"]
         else "- **工程尺寸标注暂未开放**：引擎仅输出真实流体几何与端口标记，禁止把文字/尺寸线画进流体域。"
     )
@@ -64,7 +64,7 @@ def capability_boundaries(role: str = "main") -> str:
             f"- 当前暂不支持的制图附加项仅限：{unsup_draw}（严禁伪造这些图形混入流体多边形）。"
         )
 
-    if role in {"cad_vision", "review", "audit"}:
+    if role in {"cad_vision", "review"}:
         return (
             "【运行时能力边界与审查准则】\n"
             "- 对**真实几何偷懒或缺陷**（如 64 路只画几路、漏画微柱/楔形障碍、曲线画成生硬折线、流体断连/粘连）必须严格打回修正。\n"

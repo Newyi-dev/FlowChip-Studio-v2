@@ -3,13 +3,15 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
-  Cpu,
   Eye,
   EyeOff,
+  Keyboard,
   Palette,
   Plus,
   RefreshCw,
   Server,
+  Settings,
+  Sparkles,
   Star,
   Trash2,
   UserCheck,
@@ -28,7 +30,6 @@ import {
   updateModelConfig,
 } from '../../api';
 import type {
-  AgentMode,
   AgentModels,
   AgentRole,
   Capabilities,
@@ -36,8 +37,8 @@ import type {
   ModelConfigPublic,
   ModelProviderInfo,
   ModelTestResult,
+  ReviewLevel,
 } from '../../types';
-import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import {
   cancelBatchProbe,
   evictBatchProbe,
@@ -61,7 +62,14 @@ import { PrinciplesSection } from '../PrinciplesSection';
 import { SettingsAppearanceTab } from './SettingsAppearanceTab';
 import { SettingsEngineTab } from './SettingsEngineTab';
 
-export type DesktopSettingsTab = 'providers' | 'agents' | 'principles' | 'engine' | 'appearance';
+export type DesktopSettingsTab =
+  | 'general'
+  | 'appearance'
+  | 'shortcuts'
+  | 'providers'
+  | 'agents'
+  | 'principles'
+  | 'engine';
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
   openai: 'gpt-4o',
@@ -104,9 +112,8 @@ export interface SettingsDialogProps {
   modelConfigsLoading: boolean;
   onRefreshModels: () => Promise<void>;
   capabilities: Capabilities | null;
-  availableAgentModes: AgentMode[];
-  agentMode: AgentMode;
-  onSelectAgentMode: (mode: AgentMode) => void;
+  reviewLevel: ReviewLevel;
+  onSelectReviewLevel: (level: ReviewLevel) => void;
   agentModels: AgentModels;
   invalidAgentRoles: AgentRole[];
   onChangeRoleModel: (role: AgentRole, configId: string | null) => void;
@@ -134,9 +141,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   modelConfigsLoading,
   onRefreshModels,
   capabilities,
-  availableAgentModes,
-  agentMode,
-  onSelectAgentMode,
+  reviewLevel,
+  onSelectReviewLevel,
   agentModels,
   invalidAgentRoles,
   onChangeRoleModel,
@@ -472,18 +478,38 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     }>;
   }> = [
     {
-      title: 'AI 与模型',
+      title: '偏好设置',
+      items: [
+        {
+          id: 'general',
+          label: '常规',
+          icon: <Settings className="h-3.5 w-3.5" />,
+        },
+        {
+          id: 'appearance',
+          label: '外观',
+          icon: <Palette className="h-3.5 w-3.5" />,
+        },
+        {
+          id: 'shortcuts',
+          label: '键盘快捷键',
+          icon: <Keyboard className="h-3.5 w-3.5" />,
+        },
+      ],
+    },
+    {
+      title: '智能体',
       items: [
         {
           id: 'providers',
-          label: '模型连接',
-          icon: <Cpu className="h-3.5 w-3.5" />,
+          label: '模型',
+          icon: <Sparkles className="h-3.5 w-3.5" />,
           badge: modelConfigs.length || undefined,
           warn: Boolean(capabilities && !capabilities.model_configured),
         },
         {
           id: 'agents',
-          label: 'Agent 与角色',
+          label: '智能体配置',
           icon: <Users className="h-3.5 w-3.5" />,
           badge: overrideCount || undefined,
           warn: invalidAgentRoles.length > 0,
@@ -496,29 +522,26 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       ],
     },
     {
-      title: '工程与系统',
+      title: '系统',
       items: [
         {
           id: 'engine',
-          label: '引擎与仿真',
+          label: '运行环境',
           icon: <Server className="h-3.5 w-3.5" />,
           warn: apiHealthy === false,
-        },
-        {
-          id: 'appearance',
-          label: '外观与快捷键',
-          icon: <Palette className="h-3.5 w-3.5" />,
         },
       ],
     },
   ];
 
   const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
-    providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
-    agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
+    general: { title: '常规', desc: '配置工作台默认偏好、快捷入口与应用版本信息' },
+    appearance: { title: '外观', desc: '切换桌面界面主题配色方案' },
+    shortcuts: { title: '键盘快捷键', desc: '查看桌面工作台与画布常用键盘快捷键' },
+    providers: { title: '模型', desc: '管理大模型 API 凭证、端点地址与默认模型' },
+    agents: { title: '智能体配置', desc: '设置图纸与仿真把关强度，并为各专业助手指定最擅长的 AI 模型' },
     principles: { title: '经验原理库', desc: '管理从图纸复核与工程纠错中自动沉淀的微流控第一性原理' },
-    engine: { title: '引擎与仿真', desc: '查看本地 CAD / COMSOL 引擎状态，或切换远程后端服务' },
-    appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
+    engine: { title: '运行环境', desc: '查看本地 CAD / COMSOL 引擎状态、数据存储目录或切换远程后端服务' },
   };
 
   return (
@@ -585,11 +608,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             </div>
           ))}
         </div>
-
-        <div className="mono flex items-center justify-between border-t border-[var(--border)] pt-3 text-[10.5px] text-[var(--text-3)]">
-          <span>FlowChip Studio</span>
-          <span>v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.6.4'}</span>
-        </div>
       </aside>
 
       {/* Right Spacious Full-Height Settings Canvas */}
@@ -629,8 +647,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <span>
                   CAD 引擎：
                   {capabilities?.cad_formats?.includes('step')
-                    ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
-                    : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 导出需装 FreeCAD）'}
+                    ? '支持导出标准 DXF / 3D STEP'
+                    : '支持导出标准 DXF（3D STEP 需本机安装 FreeCAD）'}
                 </span>
                 <span>
                   COMSOL 求解器：
@@ -642,7 +660,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   图纸复核模型：
                   {hasVisionConfigured
                     ? '已配置（图纸复核 + 仿真云图诊断已启用）'
-                    : '未配置（保存主模型后，建议在「Agent 与角色」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
+                    : '未配置（保存主模型后，建议在「智能体配置」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
                 </span>
               </div>
             </div>
@@ -660,7 +678,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   onClick={() => onChangeTab('agents')}
                   className="fc-btn h-6 shrink-0 border border-[var(--warning)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
                 >
-                  前往配置多模态模型 →
+                  前往配置多模态模型
                 </button>
               )}
             </div>
@@ -744,11 +762,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <button
                         type="button"
                         onClick={() => onChangeTab('agents')}
-                        title="所有已保存连接同时生效，可前往「Agent 与角色」为不同 Agent 分配不同接口"
+                        title="所有已保存连接同时生效，可前往「智能体配置」为不同环节分配专属模型"
                         className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
                       >
                         <Users className="h-3 w-3" />
-                        <span>分配给各 Agent →</span>
+                        <span>专属模型分配</span>
                       </button>
                       {!editingConfig.is_default && (
                         <button
@@ -775,7 +793,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 {modelConfigs.length >= 2 && (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] text-[var(--text-2)]">
                     <span>
-                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 为默认连接），可在「Agent 与角色」中按角色跨接口分配。
+                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 为默认连接），可在「智能体配置」中按环节分配专属模型。
                     </span>
                   </div>
                 )}
@@ -1055,46 +1073,59 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {/* 2. Agent & Role Routing */}
           {activeTab === 'agents' && (
             <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
-              {availableAgentModes.length > 0 && (
-                <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                  <div className="mb-2 text-[12.5px] font-semibold text-[var(--text)]">
-                    当前会话协作模式
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {availableAgentModes.map((mode) => {
-                      const meta = AGENT_MODE_OPTIONS[mode];
-                      const active = agentMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => onSelectAgentMode(mode)}
-                          className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors ${
-                            active
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
-                              {mode === 'team' ? (
-                                <Users className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                              ) : (
-                                <UserCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                              )}
-                              <span>{meta.label}</span>
-                            </span>
-                            {active && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
-                          </div>
-                          <div className="text-[11.5px] leading-relaxed text-[var(--text-2)]">
-                            {meta.description}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
+              <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <div className="mb-1 text-[12.5px] font-semibold text-[var(--text)]">
+                  审查强度
+                </div>
+                <div className="mb-2.5 text-[11px] text-[var(--text-3)]">
+                  控制设计结果的审查严格程度，与对话栏底部的「思考深度」相互独立
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'fast' as const,
+                        label: '极速草图',
+                        desc: '仅内核几何与物理硬校验，跳过视觉与文字审查，最快最省额度',
+                      },
+                      {
+                        id: 'standard' as const,
+                        label: '标准工程（推荐）',
+                        desc: '内核硬校验 + 多模态图纸复核，带 COMSOL 仿真时自动加仿真审查',
+                      },
+                      {
+                        id: 'strict' as const,
+                        label: '严格深审',
+                        desc: '内核硬校验 + 图纸复核 + 工程审查员独立把关，适合终稿验证',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = reviewLevel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onSelectReviewLevel(opt.id)}
+                        className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[12px] font-semibold text-[var(--text)]">
+                            {opt.label}
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                        </div>
+                        <div className="text-[11px] leading-relaxed text-[var(--text-2)]">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
 
               {capabilities?.agent_roles && capabilities.agent_roles.length > 0 ? (
                 <AgentRoleModelSection
@@ -1108,7 +1139,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 />
               ) : (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 text-[12px] text-[var(--text-2)]">
-                  当前后端未返回多 Agent 角色列表，将使用普通单通道对话模式。
+                  当前后端未返回智能体配置列表，将使用默认单模型对话模式。
                 </div>
               )}
             </div>
@@ -1132,9 +1163,87 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             />
           )}
 
-          {/* 4. Appearance & Shortcuts */}
+          {/* 0. General & Version */}
+          {activeTab === 'general' && (
+            <div className="fc-scroll flex flex-1 flex-col gap-5 p-6">
+              <section className="flex flex-col gap-2">
+                <div className="text-[12.5px] font-semibold text-[var(--text)]">工作台状态</div>
+                <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                  <div className="flex items-center justify-between gap-4 px-4 py-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">AI 模型连接</div>
+                      <div className="text-[11.5px] text-[var(--text-3)]">
+                        {modelConfigs.length > 0
+                          ? `已配置 ${modelConfigs.length} 个模型连接，重启后自动保留各助手模型配置`
+                          : '尚未配置大模型 API Key'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeTab('providers')}
+                      className="fc-btn h-7 border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 text-[11.5px] text-[var(--text)] hover:bg-[var(--surface-hover)]"
+                    >
+                      管理模型
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-4 py-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text)]">CAD 与仿真引擎</div>
+                      <div className="text-[11.5px] text-[var(--text-3)]">
+                        {capabilities?.solver_configured
+                          ? `本地 CAD 与 COMSOL (${capabilities.solver_mode || 'local'}) 已就绪`
+                          : '本地 CAD 几何引擎已就绪（未检测到 COMSOL）'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeTab('engine')}
+                      className="fc-btn h-7 border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 text-[11.5px] text-[var(--text)] hover:bg-[var(--surface-hover)]"
+                    >
+                      运行环境
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="flex flex-col gap-2">
+                <div className="text-[12.5px] font-semibold text-[var(--text)]">版本</div>
+                <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+                  <span className="text-[13px] font-medium text-[var(--text)]">应用版本</span>
+                  <span className="mono text-[13px] text-[var(--text-2)]">
+                    {typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.6.7'}
+                  </span>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 4. Appearance */}
           {activeTab === 'appearance' && (
             <SettingsAppearanceTab theme={theme} onChangeTheme={onChangeTheme} />
+          )}
+
+          {/* 5. Keyboard Shortcuts */}
+          {activeTab === 'shortcuts' && (
+            <div className="fc-scroll flex flex-1 flex-col gap-4 p-6">
+              <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[12.5px]">
+                {[
+                  ['打开命令面板', 'Ctrl + K'],
+                  ['新建芯片设计', 'Ctrl + N'],
+                  ['发送对话消息', 'Enter'],
+                  ['输入框换行', 'Shift + Enter'],
+                  ['2D 画布无级缩放（最高 20000%）', '滚轮'],
+                  ['退出测距尺 / 关闭弹窗', 'Esc'],
+                ].map(([label, keyText]) => (
+                  <div key={label} className="flex items-center justify-between px-4 py-3">
+                    <span className="text-[var(--text)]">{label}</span>
+                    <kbd className="mono rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-[var(--text-2)]">
+                      {keyText}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
           </div>
         </div>

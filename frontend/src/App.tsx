@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  AgentMode,
   AgentModels,
   AgentRole,
   ArtifactItem,
@@ -11,6 +10,7 @@ import type {
   PreviewData,
   ProjectSummary,
   ReasoningDepth,
+  ReviewLevel,
   RunSnapshot,
   RunStatus,
   SimField3DData,
@@ -22,6 +22,8 @@ import {
   ApiError,
   buildStartAgentRunBody,
   cancelRun,
+  previewRunRevision,
+  sendRunSignal,
   checkHealth,
   computeClientPreview,
   createProject,
@@ -172,9 +174,73 @@ export const App: React.FC = () => {
   } | null>(null);
 
   // Multi-agent session preferences
-  const [agentMode, setAgentMode] = useState<AgentMode>('subagents');
-  const [agentModels, setAgentModels] = useState<AgentModels>({});
-  const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
+  const [reviewLevel, setReviewLevel] = useState<ReviewLevel>(() => {
+    try {
+      const saved = localStorage.getItem('fc_review_level');
+      if (saved === 'fast' || saved === 'standard' || saved === 'strict') return saved;
+    } catch {
+      // ignore
+    }
+    return 'standard';
+  });
+  const handleSelectReviewLevel = useCallback((level: ReviewLevel) => {
+    setReviewLevel(level);
+    try {
+      localStorage.setItem('fc_review_level', level);
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [agentModels, setAgentModels] = useState<AgentModels>(() => {
+    try {
+      const raw = localStorage.getItem('fc_agent_models');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clean: AgentModels = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim()) {
+              clean[k as AgentRole] = v.trim();
+            }
+          }
+          return clean;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem('fc_selected_model');
+      return saved && saved.trim() ? saved.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (Object.keys(agentModels).length > 0) {
+        localStorage.setItem('fc_agent_models', JSON.stringify(agentModels));
+      } else {
+        localStorage.removeItem('fc_agent_models');
+      }
+    } catch {
+      // ignore
+    }
+  }, [agentModels]);
+  useEffect(() => {
+    try {
+      if (selectedModelConfigId) {
+        localStorage.setItem('fc_selected_model', selectedModelConfigId);
+      } else {
+        localStorage.removeItem('fc_selected_model');
+      }
+    } catch {
+      // ignore
+    }
+  }, [selectedModelConfigId]);
   const [reasoningDepth, setReasoningDepth] = useState<ReasoningDepth>(() => {
     try {
       const saved = window.localStorage.getItem('flowchip.reasoning_depth');
@@ -207,38 +273,38 @@ export const App: React.FC = () => {
       });
     }
   }, []);
-  const agentModeRef = useRef<AgentMode>(agentMode);
-  agentModeRef.current = agentMode;
-
-  const availableAgentModes = useMemo<AgentMode[]>(
-    () =>
-      (capabilities?.agent_modes || []).filter(
-        (m): m is AgentMode => m === 'subagents' || m === 'team'
-      ),
-    [capabilities?.agent_modes]
-  );
   const availableAgentRoles = useMemo<AgentRole[]>(
     () => capabilities?.agent_roles || [],
     [capabilities?.agent_roles]
   );
-  const supportsMultiAgent = availableAgentModes.length > 0;
+  const supportsMultiAgent = Boolean(capabilities?.agent_modes && capabilities.agent_modes.length > 0);
   const supportsMultiAgentRef = useRef(supportsMultiAgent);
   supportsMultiAgentRef.current = supportsMultiAgent;
 
-  // Clamp agentMode whenever server availableAgentModes does not include current value
+  // Clear deleted selectedModelConfigId & stale agentModels so persisted choices never point to deleted configs
   useEffect(() => {
-    if (availableAgentModes.length > 0 && !availableAgentModes.includes(agentMode)) {
-      setAgentMode(availableAgentModes[0]);
+    if (!modelConfigsLoaded) return;
+    const validIds = new Set(modelConfigs.map((c) => c.id));
+    if (selectedModelConfigId) {
+      const { configId: cfgId } = parseModelSelection(selectedModelConfigId);
+      if (!validIds.has(cfgId)) {
+        setSelectedModelConfigId(null);
+      }
     }
-  }, [availableAgentModes, agentMode]);
-
-  // Clear deleted selectedModelConfigId so composer select never drifts from state
-  useEffect(() => {
-    if (!modelConfigsLoaded || !selectedModelConfigId) return;
-    const { configId: cfgId } = parseModelSelection(selectedModelConfigId);
-    if (!modelConfigs.some((c) => c.id === cfgId)) {
-      setSelectedModelConfigId(null);
-    }
+    setAgentModels((prev) => {
+      let changed = false;
+      const next: AgentModels = {};
+      for (const [role, val] of Object.entries(prev)) {
+        if (!val) continue;
+        const { configId: cfgId } = parseModelSelection(val);
+        if (validIds.has(cfgId)) {
+          next[role as AgentRole] = val;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [modelConfigs, modelConfigsLoaded, selectedModelConfigId]);
 
   // When user hasn't manually overridden the composer model, follow the assigned `main` role model
@@ -314,6 +380,10 @@ export const App: React.FC = () => {
   activeRunIdRef.current = liveRun?.id ?? null;
   const liveRunStatusRef = useRef<RunStatus | undefined>(liveRun?.status);
   liveRunStatusRef.current = liveRun?.status;
+  const selectedVersionIdRef = useRef<string | null>(selectedVersionId);
+  selectedVersionIdRef.current = selectedVersionId;
+  const preferFormPreviewRef = useRef<boolean>(preferFormPreview);
+  preferFormPreviewRef.current = preferFormPreview;
 
   useModelHealthMonitor({
     enabled: apiHealthy === true && modelConfigs.length > 0,
@@ -384,7 +454,6 @@ export const App: React.FC = () => {
   );
 
   const resetSessionPreferences = useCallback(() => {
-    setAgentMode('subagents');
     setAgentModels({});
     setSelectedModelConfigId(null);
     submitIdemRef.current = null;
@@ -504,7 +573,12 @@ export const App: React.FC = () => {
           if (activeProjectIdRef.current !== projectId) return;
           setProjectVersions(vers);
           setProjectRuns(runsList);
-          if (vers.length > 0 && liveRunStatusRef.current !== 'awaiting_confirmation') {
+          if (
+            vers.length > 0 &&
+            liveRunStatusRef.current !== 'awaiting_confirmation' &&
+            !preferFormPreviewRef.current &&
+            (!selectedVersionIdRef.current || selectedVersionIdRef.current === vers[0].id)
+          ) {
             setFormDesign(vers[0].parameters);
           }
         } catch {
@@ -535,7 +609,7 @@ export const App: React.FC = () => {
           void agentBoard.loadBoard(snapshot.project_id, snapshot.id, {
             force: true,
             runStatus: snapshot.status,
-            fallbackMode: agentModeRef.current,
+            fallbackMode: 'subagents',
           });
         }
         return;
@@ -596,7 +670,7 @@ export const App: React.FC = () => {
             snapshot.id,
             ev,
             eventId,
-            agentModeRef.current
+            'subagents'
           );
         },
         onAgentMessageEvent: (ev, eventId) => {
@@ -680,7 +754,7 @@ export const App: React.FC = () => {
             void agentBoard.loadBoard(fresh.project_id, fresh.id, {
               force: true,
               runStatus: fresh.status,
-              fallbackMode: agentModeRef.current,
+              fallbackMode: 'subagents',
             });
           }
           void syncJobAndProject(fresh.job_id, fresh.project_id);
@@ -692,7 +766,7 @@ export const App: React.FC = () => {
             void agentBoard.loadBoard(snapshot.project_id, snapshot.id, {
               force: true,
               runStatus: liveRunStatusRef.current,
-              fallbackMode: agentModeRef.current,
+              fallbackMode: 'subagents',
             });
           }
         },
@@ -724,7 +798,7 @@ export const App: React.FC = () => {
         void agentBoard.loadBoard(snapshot.project_id, snapshot.id, {
           force: true,
           runStatus: snapshot.status,
-          fallbackMode: agentModeRef.current,
+          fallbackMode: 'subagents',
         });
       }
     },
@@ -1011,7 +1085,7 @@ export const App: React.FC = () => {
         setSettingsTab('agents');
         setSettingsOpen(true);
         void refreshModelsAndCaps();
-        showToast('部分角色模型连接已失效，请重新选择或恢复继承');
+        showToast('部分专属模型连接已失效，请重新选择或恢复继承');
         return false;
       }
     }
@@ -1064,7 +1138,7 @@ export const App: React.FC = () => {
         model_config_id: modelConfigId,
         model: modelName,
         reasoning_effort: reasoningDepth,
-        agent_mode: supportsMultiAgent ? agentMode : undefined,
+        review_level: reviewLevel,
         agent_models:
           supportsMultiAgent && Object.keys(effectiveRoleModels).length > 0
             ? effectiveRoleModels
@@ -1112,7 +1186,7 @@ export const App: React.FC = () => {
         await refreshModelsAndCaps();
         setSettingsTab('agents');
         setSettingsOpen(true);
-        showToast('所选模型或角色连接已失效，已刷新列表，请重新选择或恢复继承');
+        showToast('所选模型连接已失效，已刷新列表，请重新选择或恢复继承');
       } else {
         showToast(err instanceof Error ? err.message : '发送请求失败');
       }
@@ -1180,7 +1254,11 @@ export const App: React.FC = () => {
       );
       decisionIdemRef.current = null;
       if (decision === 'approve') {
-        setServerPreview(null);
+        setLiveTools([]);
+        setLiveArtifacts([]);
+        setLiveJob(null);
+        clearSimImages();
+        setSimField3D(null);
         setPreferFormPreview(false);
         pendingAutoOpenJobIdRef.current = snap.job_id || '__pending_next_job__';
       }
@@ -1207,7 +1285,31 @@ export const App: React.FC = () => {
       setLiveUserMessage(`参数化建模：${clean.chip_type}`);
       const snap = await startDesignRun(pid, clean, undefined, parentRef);
       if (activeProjectIdRef.current !== pid) return;
-      setFormDesign(clean);
+      setLiveTools([]);
+      setLiveArtifacts([]);
+      setLiveJob(null);
+      clearSimImages();
+      setSimField3D(null);
+      const syncedClean: Design =
+        clean.chip_type === 'script' && snap.pending?.preview?.param_defs?.length
+          ? {
+              ...clean,
+              geometry: {
+                ...clean.geometry,
+                script_params: Object.fromEntries(
+                  snap.pending.preview.param_defs.map((d) => [d.key, d.value])
+                ),
+              },
+            }
+          : clean;
+      const syncedSnap: RunSnapshot =
+        snap.pending && syncedClean !== clean
+          ? { ...snap, pending: { ...snap.pending, parameters: syncedClean } }
+          : snap;
+      setFormDesign(syncedClean);
+      if (snap.pending?.preview) {
+        setServerPreview(snap.pending.preview);
+      }
       setPreferFormPreview(false);
       setProjectRuns((prev) => [
         {
@@ -1220,7 +1322,7 @@ export const App: React.FC = () => {
         },
         ...prev.filter((r) => r.id !== snap.id),
       ]);
-      attachRunSSE(snap);
+      attachRunSSE(syncedSnap);
       setViewportTab('preview');
       showToast('参数已提交，请在左侧确认卡片点击「确认并生成」');
     } catch (err) {
@@ -1237,18 +1339,24 @@ export const App: React.FC = () => {
     }
     const withSim = sanitizeDesignForSubmit({
       ...design,
-      simulation: design.simulation || buildDefaultSimulation(design),
+      simulation: design.simulation || buildDefaultSimulation(design, effectivePreview.data?.ports),
     });
+    setFormDesign(withSim);
     setActionBusy(true);
     try {
       const pid = await ensureProject(`${withSim.chip_type} 仿真`);
-      const snap = await startDesignRun(pid, withSim);
+      const parentRef = selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
+      const snap = await startDesignRun(pid, withSim, makeIdempotencyKey(), parentRef);
       const approved =
         snap.status === 'awaiting_confirmation' && snap.pending?.decision_id
-          ? await submitDecision(snap.id, {
-              decision_id: snap.pending.decision_id,
-              decision: 'approve',
-            })
+          ? await submitDecision(
+              snap.id,
+              {
+                decision_id: snap.pending.decision_id,
+                decision: 'approve',
+              },
+              makeIdempotencyKey()
+            )
           : snap;
       if (activeProjectIdRef.current !== pid) return;
       setLiveTools([]);
@@ -1256,9 +1364,11 @@ export const App: React.FC = () => {
       setLiveJob(null);
       clearSimImages();
       setSimField3D(null);
-      setServerPreview(null);
+      if (snap.pending?.preview) {
+        setServerPreview(snap.pending.preview);
+      }
       setPreferFormPreview(false);
-      setFormDesign(withSim);
+      pendingAutoOpenJobIdRef.current = approved.job_id || '__pending_next_job__';
       setLiveUserMessage(`COMSOL 层流仿真：${withSim.chip_type}`);
       setProjectRuns((prev) => [
         {
@@ -1271,6 +1381,7 @@ export const App: React.FC = () => {
         },
         ...prev.filter((r) => r.id !== approved.id),
       ]);
+      setCanvasViewMode('sim');
       setViewportTab('sim');
       attachRunSSE(approved);
       showToast('已启动 COMSOL 层流仿真');
@@ -1567,6 +1678,7 @@ export const App: React.FC = () => {
                 projectRuns={projectRuns}
                 liveRun={liveRun}
                 liveRunDesign={liveRunDesign}
+                liveParamDefs={effectivePreview.data?.param_defs ?? null}
                 liveJob={liveJob}
                 liveTools={liveTools}
                 liveUserMessage={liveUserMessage}
@@ -1579,6 +1691,36 @@ export const App: React.FC = () => {
                 onDraftChange={setCurrentDraft}
                 onSendPrompt={handleSendPrompt}
                 onCancelRun={handleCancelRun}
+                onSignalRun={async (kind, message) => {
+                  if (!liveRun?.id) return;
+                  try {
+                    await sendRunSignal(liveRun.id, kind, message || '');
+                    showToast(
+                      kind === 'steer'
+                        ? '已注入热插话引导，将在下一步自动生效'
+                        : kind === 'pause'
+                          ? '已发送暂停信号，当前步骤完成后暂停'
+                          : '已恢复进程执行'
+                    );
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '发送进程信号失败');
+                  }
+                }}
+                onCheckoutRevision={async (runId, rev) => {
+                  const expectedPid = activeProjectIdRef.current;
+                  try {
+                    const res = await previewRunRevision(runId, rev);
+                    if (activeProjectIdRef.current !== expectedPid) return;
+                    setFormDesign(res.design);
+                    setServerPreview(res.preview);
+                    setPreferFormPreview(false);
+                    setViewportOpen(true);
+                    setViewportTab('preview');
+                    showToast(`已切换到修订 #${rev} 预览（0 Token）`);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : `切换修订 #${rev} 失败`);
+                  }
+                }}
                 onLiveDecision={(d) => void handleLiveDecision(d)}
                 onEditParams={() => {
                   setViewportOpen(true);
@@ -1596,9 +1738,6 @@ export const App: React.FC = () => {
                   void refreshModelsAndCaps();
                 }}
                 supportsMultiAgent={supportsMultiAgent}
-                availableAgentModes={availableAgentModes}
-                agentMode={agentMode}
-                onSelectAgentMode={setAgentMode}
                 agentModels={agentModels}
                 invalidAgentRoles={invalidAgentRoles}
                 onOpenRoleSettings={() => {
@@ -1663,8 +1802,10 @@ export const App: React.FC = () => {
                         design={formDesign}
                         onChangeDesign={(next) => {
                           setFormDesign(next);
-                          setServerPreview(null);
-                          setPreferFormPreview(true);
+                          if (next.chip_type !== 'script') {
+                            setServerPreview(null);
+                            setPreferFormPreview(true);
+                          }
                         }}
                         previewData={effectivePreview.data}
                         isServerPreview={effectivePreview.isServer}
@@ -1681,8 +1822,12 @@ export const App: React.FC = () => {
                         onSelectVersion={(ver) => {
                           setSelectedVersionId(ver.id);
                           setFormDesign(ver.parameters);
-                          setServerPreview(null);
-                          setPreferFormPreview(true);
+                          if (ver.parameters.chip_type !== 'script') {
+                            setServerPreview(null);
+                            setPreferFormPreview(true);
+                          } else {
+                            setPreferFormPreview(false);
+                          }
                           setViewportTab('preview');
                         }}
                         localMode={localMode}
@@ -1783,9 +1928,8 @@ export const App: React.FC = () => {
         modelConfigsLoading={modelConfigsLoading}
         onRefreshModels={refreshModelsAndCaps}
         capabilities={capabilities}
-        availableAgentModes={availableAgentModes}
-        agentMode={agentMode}
-        onSelectAgentMode={setAgentMode}
+        reviewLevel={reviewLevel}
+        onSelectReviewLevel={handleSelectReviewLevel}
         agentModels={agentModels}
         invalidAgentRoles={invalidAgentRoles}
         onChangeRoleModel={handleChangeRoleModel}
@@ -1821,7 +1965,7 @@ export const App: React.FC = () => {
           setProjects([]);
           setModelConfigs([]);
           setModelConfigsLoaded(false);
-          showToast('已清除本地凭证与协作缓存');
+          showToast('已清除本地凭证与缓存');
         }}
         onToast={showToast}
       />
@@ -1832,9 +1976,6 @@ export const App: React.FC = () => {
         onClose={() => setCommandOpen(false)}
         projects={projects}
         theme={theme}
-        agentMode={agentMode}
-        supportsMultiAgent={supportsMultiAgent}
-        isRunning={isRunActive}
         onNewProject={() => {
           setSettingsOpen(false);
           startNewDesign();
@@ -1844,7 +1985,6 @@ export const App: React.FC = () => {
           void handleSelectProject(p);
         }}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onSelectAgentMode={setAgentMode}
         onNavigate={(nav) => {
           setSettingsOpen(false);
           setActiveNav(nav);

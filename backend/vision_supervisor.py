@@ -279,22 +279,27 @@ def run_physics_preflight(
     }
 
 
-def _invoke_vision(cfg: dict[str, Any], messages: list[LLMMessage], invoke=None):
+def _invoke_vision(cfg: dict[str, Any], messages: list[LLMMessage], invoke=None, *, allow_thinking: bool = False):
+    # First-principles: visual inspection is direct perception + structured JSON verdict,
+    # NOT slow chain-of-thought math (exact measurements come from Shapely dim_pool).
+    # Disabling extended thinking avoids 60s+ reasoning timeouts and phantom budget blowups.
     model = llm.create_model(cfg)
-    if hasattr(model, "with_max_tokens") and not cfg.get("max_tokens"):
-        model = model.with_max_tokens(4096)
-    if hasattr(model, "with_reasoning_effort"):
+    default_cap = 4096 if allow_thinking else 2048
+    if hasattr(model, "with_max_tokens"):
+        cfg_cap = int(cfg.get("max_tokens") or default_cap)
+        model = model.with_max_tokens(min(cfg_cap, default_cap))
+    if not allow_thinking and hasattr(model, "with_disable_thinking"):
+        model = model.with_disable_thinking(True)
+    elif hasattr(model, "with_reasoning_effort"):
         model = model.with_reasoning_effort("low")
     try:
         return invoke(model, messages) if invoke else model.invoke(messages)
     except RuntimeError as exc:
         if "MODEL_MAX_TOKENS" in str(exc):
-            LOG.warning("Vision supervisor hit MODEL_MAX_TOKENS; retrying with disable_thinking=True and max_tokens=16384")
+            LOG.warning("Vision supervisor hit MODEL_MAX_TOKENS; retrying with max_tokens=4096")
             retry_model = model
             if hasattr(retry_model, "with_max_tokens"):
-                retry_model = retry_model.with_max_tokens(16384)
-            if hasattr(retry_model, "with_disable_thinking"):
-                retry_model = retry_model.with_disable_thinking(True)
+                retry_model = retry_model.with_max_tokens(4096)
             return invoke(retry_model, messages) if invoke else retry_model.invoke(messages)
         raise
 
@@ -362,7 +367,7 @@ def run_cad_vision_supervision(
         parsed: dict[str, Any] | None = None
         max_microscope_rounds = 2
         for round_idx in range(max_microscope_rounds + 1):
-            reply = _invoke_vision(cfg, messages, invoke)
+            reply = _invoke_vision(cfg, messages, invoke, allow_thinking=True)
             llm.record_usage(reply, "cad_vision", config=cfg)
             parsed = _extract_json_obj(reply.text)
             if not parsed and (reply.text or "").strip():
@@ -490,7 +495,7 @@ def arbitrate_cad_vision(
         "skipped": True,
         "decision": "approve_rework" if vision_status == "revise_cad" else "ask_user",
         "directive": vision_issue,
-        "reason": "未启用总控裁决，按视觉意见执行",
+        "reason": "未启用总控审核，按视觉意见执行",
     }
     if not cfg or not vision_issue.strip():
         return fallback
@@ -513,7 +518,7 @@ def arbitrate_cad_vision(
             LLMMessage(role="system", content=sys_prompt),
             LLMMessage(role="user", content=user_msg),
         ]
-        reply = _invoke_vision(cfg, messages, invoke)
+        reply = _invoke_vision(cfg, messages, invoke, allow_thinking=True)
         llm.record_usage(reply, "main", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed and (reply.text or "").strip():
@@ -589,7 +594,7 @@ def run_comsol_vision_supervision(
             LLMMessage(role="system", content=_load_prompt("comsol_vision")),
             LLMMessage(role="user", content=user_prompt, images_b64=images_b64),
         ]
-        reply = _invoke_vision(cfg, messages, invoke)
+        reply = _invoke_vision(cfg, messages, invoke, allow_thinking=True)
         llm.record_usage(reply, "comsol_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed and (reply.text or "").strip():
@@ -615,5 +620,6 @@ def run_comsol_vision_supervision(
             "cross_notes": str(parsed.get("cross_notes") or "").strip()[:400],
         }
     except Exception as exc:
-        LOG.info("comsol_vision skipped (residual identity pass-through): %s", type(exc).__name__)
-        return {"skipped": True, "reason": type(exc).__name__, "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+        reason = "budget" if "AGENT_BUDGET" in str(exc) else type(exc).__name__
+        LOG.info("comsol_vision skipped (residual identity pass-through): %s", reason)
+        return {"skipped": True, "reason": reason, "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}

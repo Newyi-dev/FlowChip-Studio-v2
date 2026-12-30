@@ -48,7 +48,9 @@ import {
   formatLocalTime,
   formatTaskDuration,
   getAgentRoleLabel,
+  getTaskShortStateLabel,
   getTaskStateLabel,
+  isMainArbitrationTask,
   makeBoardCacheKey,
   mergeBoardSnapshot,
   shouldSyncNewTaskMetadata,
@@ -57,7 +59,7 @@ import {
 import { deriveViewportBuffers } from '../src/utils/viewportBuffer';
 import type { AgentBoard, AgentMessageEvent, AgentProgressEvent, RunSnapshot } from '../src/types';
 
-test('buildStartAgentRunBody serializes team mode and nested agent_models', () => {
+test('buildStartAgentRunBody serializes review_level and nested agent_models', () => {
   const body = buildStartAgentRunBody(
     {
       message: '沿用当前几何和原流量重新配置仿真',
@@ -65,20 +67,21 @@ test('buildStartAgentRunBody serializes team mode and nested agent_models', () =
       parent_version_id: '11112222333344445555666677778888',
       model_config_id: '99990000111122223333444455556666',
       model: 'gpt-4o',
-      agent_mode: 'team',
+      review_level: 'strict',
       agent_models: {
         simulation: '11111111111111111111111111111111',
-        audit: '22222222222222222222222222222222',
+        review: '22222222222222222222222222222222',
       },
     },
-    { supportsAgentModes: true, supportedRoles: ['main', 'cad', 'simulation', 'review', 'audit', 'analysis'] }
+    { supportsAgentModes: true, supportedRoles: ['main', 'cad', 'simulation', 'review', 'analysis'] }
   );
 
   assert.equal(body.message, '沿用当前几何和原流量重新配置仿真');
-  assert.equal(body.agent_mode, 'team');
+  assert.equal(body.review_level, 'strict');
+  assert.equal('agent_mode' in body, false);
   assert.deepEqual(body.agent_models, {
     simulation: '11111111111111111111111111111111',
-    audit: '22222222222222222222222222222222',
+    review: '22222222222222222222222222222222',
   });
   assert.equal(body.model_config_id, '99990000111122223333444455556666');
   assert.equal(body.model, 'gpt-4o');
@@ -90,24 +93,24 @@ test('buildStartAgentRunBody omits empty agent_models and preserves valid compos
     cad_vision: 'cfg123::gemini-2.5-flash',
     cad: '   ',
     review: 'cfg123::',
-    audit: '22222222222222222222222222222222',
-    ...({ other: '33333333333333333333333333333333' } as Record<string, string>),
+    analysis: '22222222222222222222222222222222',
+    ...({ other: '33333333333333333333333333333333', audit: '44444444444444444444444444444444' } as Record<string, string>),
   });
   assert.deepEqual(cleaned, {
     main: 'cfg123::gpt-4o',
     cad_vision: 'cfg123::gemini-2.5-flash',
-    audit: '22222222222222222222222222222222',
+    analysis: '22222222222222222222222222222222',
   });
 
   const emptyBody = buildStartAgentRunBody(
     {
       message: '纯问答',
-      agent_mode: 'subagents',
+      review_level: 'standard',
       agent_models: { cad: '' },
     },
     { supportsAgentModes: true }
   );
-  assert.equal(emptyBody.agent_mode, 'subagents');
+  assert.equal('review_level' in emptyBody, false);
   assert.equal('agent_models' in emptyBody, false);
 });
 
@@ -115,20 +118,19 @@ test('buildStartAgentRunBody omits multi-agent fields for legacy servers', () =>
   const legacyBody = buildStartAgentRunBody(
     {
       message: '设计 T 型芯片',
-      agent_mode: 'team',
-      agent_models: { audit: '22222222222222222222222222222222' },
+      agent_models: { review: '22222222222222222222222222222222' },
     },
     { supportsAgentModes: false }
   );
   assert.deepEqual(legacyBody, { message: '设计 T 型芯片' });
 });
 
-test('parallel review and audit tasks coexist without overwriting and summarize cleanly', () => {
-  let board: AgentBoard = { mode: 'team', tasks: [], messages: [] };
+test('parallel cad_vision and simulation tasks coexist without overwriting and summarize cleanly', () => {
+  let board: AgentBoard = { mode: 'subagents', tasks: [], messages: [] };
   board = applyAgentProgressEvent(board, { task_id: 't1', agent: 'main', stage: 'completed', attempt: 1 }, 'run1');
   board = applyAgentProgressEvent(board, { task_id: 't2', agent: 'cad', stage: 'completed', attempt: 1 }, 'run1');
-  board = applyAgentProgressEvent(board, { task_id: 't3', agent: 'review', stage: 'running', attempt: 1 }, 'run1');
-  board = applyAgentProgressEvent(board, { task_id: 't4', agent: 'audit', stage: 'running', attempt: 1 }, 'run1');
+  board = applyAgentProgressEvent(board, { task_id: 't3', agent: 'cad_vision', stage: 'running', attempt: 1 }, 'run1');
+  board = applyAgentProgressEvent(board, { task_id: 't4', agent: 'simulation', stage: 'running', attempt: 1 }, 'run1');
 
   assert.equal(board.tasks.length, 4);
   assert.deepEqual(
@@ -136,14 +138,14 @@ test('parallel review and audit tasks coexist without overwriting and summarize 
     [
       ['t1', 'main', 'completed'],
       ['t2', 'cad', 'completed'],
-      ['t3', 'review', 'running'],
-      ['t4', 'audit', 'running'],
+      ['t3', 'cad_vision', 'running'],
+      ['t4', 'simulation', 'running'],
     ]
   );
 
   const summary = summarizeAgentBoard(board, 'parsing');
-  assert.equal(summary.modeLabel, '团队协作');
-  assert.equal(summary.headline, '2 名审查员正在复核');
+  assert.equal(summary.modeLabel, '标准工程');
+  assert.equal(summary.headline, '图纸复核、COMSOL 仿真师 并行处理中');
   assert.equal(summary.runningTasks.length, 2);
 });
 
@@ -155,7 +157,7 @@ test('retry updates attempt in place, rework keeps old task and appends new task
   assert.equal(board.tasks[0].state, 'running');
   assert.equal(board.tasks[0].stage, 'retry');
   assert.equal(board.tasks[0].attempt, 2);
-  assert.equal(getTaskStateLabel(board.tasks[0]), '正在修正参数');
+  assert.equal(getTaskStateLabel(board.tasks[0]), '正在修正几何');
 
   board = applyAgentProgressEvent(board, { task_id: 'cad-1', agent: 'cad', stage: 'rework', attempt: 2 }, 'run1');
   board = applyAgentProgressEvent(board, { task_id: 'cad-2', agent: 'cad', stage: 'completed', attempt: 1 }, 'run1');
@@ -171,7 +173,7 @@ test('retry updates attempt in place, rework keeps old task and appends new task
 
 test('out-of-order and duplicate running events never overwrite terminal tasks', () => {
   const snapshot: AgentBoard = {
-    mode: 'team',
+    mode: 'subagents',
     tasks: [
       {
         id: 't1',
@@ -186,7 +188,7 @@ test('out-of-order and duplicate running events never overwrite terminal tasks',
       {
         id: 't2',
         run_id: 'r1',
-        role: 'audit',
+        role: 'simulation',
         state: 'cancelled',
         attempt: 1,
         skills: [],
@@ -195,9 +197,9 @@ test('out-of-order and duplicate running events never overwrite terminal tasks',
       },
     ],
     messages: [
-      { id: 2, run_id: 'r1', sender: 'audit', recipient: 'main', body: 'msg 2', created_at: '2026-12-15T02:00:02Z' },
+      { id: 2, run_id: 'r1', sender: 'simulation', recipient: 'main', body: 'msg 2', created_at: '2026-12-15T02:00:02Z' },
       { id: 1, run_id: 'r1', sender: 'review', recipient: 'main', body: 'msg 1', created_at: '2026-12-15T02:00:01Z' },
-      { id: 2, run_id: 'r1', sender: 'audit', recipient: 'main', body: 'msg 2', created_at: '2026-12-15T02:00:02Z' },
+      { id: 2, run_id: 'r1', sender: 'simulation', recipient: 'main', body: 'msg 2', created_at: '2026-12-15T02:00:02Z' },
     ],
   };
 
@@ -205,7 +207,7 @@ test('out-of-order and duplicate running events never overwrite terminal tasks',
     snapshot,
     [
       { eventId: 12, event: { task_id: 't1', agent: 'review', stage: 'running', attempt: 1 } },
-      { eventId: 11, event: { task_id: 't2', agent: 'audit', stage: 'retry', attempt: 1 } },
+      { eventId: 11, event: { task_id: 't2', agent: 'simulation', stage: 'retry', attempt: 1 } },
       { eventId: 13, event: { task_id: 't3', agent: 'cad', stage: 'running', attempt: 1 } },
     ],
     'r1',
@@ -224,7 +226,7 @@ test('out-of-order and duplicate running events never overwrite terminal tasks',
 });
 
 test('unknown role and stage fall back safely and missing timestamps stay blank', () => {
-  assert.equal(getAgentRoleLabel('custom_agent'), '协作角色');
+  assert.equal(getAgentRoleLabel('custom_agent'), '执行环节');
   assert.equal(getAgentRoleLabel('user'), '用户');
   assert.equal(
     getTaskStateLabel({ role: 'custom_agent', state: 'running', stage: 'mystery_stage' }),
@@ -234,6 +236,71 @@ test('unknown role and stage fall back safely and missing timestamps stay blank'
   assert.equal(formatLocalTime(null), '');
   assert.equal(formatTaskDuration('', '2026-12-15T02:00:02Z'), '');
   assert.equal(formatTaskDuration('2026-12-15T02:00:00Z', '2026-12-15T02:00:02.5Z'), '2.5s');
+});
+
+test('vision rework vs chief engineer arbitration labels stay distinct', () => {
+  const tasks = [
+    { id: 't1', role: 'main' as const },
+    { id: 't2', role: 'cad' as const },
+    { id: 't3', role: 'cad_vision' as const },
+    { id: 't4', role: 'main' as const },
+  ];
+  assert.equal(isMainArbitrationTask(tasks, tasks[0]), false);
+  assert.equal(isMainArbitrationTask(tasks, tasks[3]), true);
+
+  assert.equal(
+    getTaskShortStateLabel({ role: 'cad_vision', state: 'rework', stage: 'rework' }),
+    '建议修改'
+  );
+  assert.equal(
+    getTaskStateLabel({ role: 'cad_vision', state: 'rework', stage: 'rework' }),
+    '提出修改建议'
+  );
+  assert.equal(
+    getTaskShortStateLabel({ role: 'main', state: 'rework', stage: 'rework' }, { isArbitration: true }),
+    '已退回修正'
+  );
+  assert.equal(
+    getTaskShortStateLabel({ role: 'main', state: 'running', stage: 'running' }, { isArbitration: true }),
+    '审核意见中'
+  );
+  assert.equal(
+    getTaskStateLabel({ role: 'main', state: 'running', stage: 'running' }, { isArbitration: true }),
+    '正在审核修改意见'
+  );
+  // Role-specific retry copy
+  assert.equal(getTaskStateLabel({ role: 'main', state: 'running', stage: 'retry' }), '正在调整方案');
+  assert.equal(getTaskShortStateLabel({ role: 'main', state: 'running', stage: 'retry' }), '调整方案中');
+  assert.equal(getTaskStateLabel({ role: 'cad', state: 'running', stage: 'retry' }), '正在修正几何');
+  assert.equal(getTaskShortStateLabel({ role: 'cad', state: 'running', stage: 'retry' }), '修正几何中');
+  assert.equal(getTaskStateLabel({ role: 'simulation', state: 'running', stage: 'retry' }), '正在修正仿真参数');
+  assert.equal(getTaskStateLabel({ role: 'review', state: 'running', stage: 'retry' }), '正在重试复核');
+  assert.equal(getTaskStateLabel({ role: 'analysis', state: 'running', stage: 'retry' }), '正在重试解读');
+  assert.equal(getTaskStateLabel({ role: 'principle_distiller', state: 'running', stage: 'running' }), '正在提炼经验');
+
+  // Stale in-progress retry note clears when task completes without a final note
+  let b: AgentBoard = { mode: 'subagents', tasks: [], messages: [] };
+  b = applyAgentProgressEvent(b, { task_id: 'm1', agent: 'main', stage: 'retry', attempt: 2, note: '方案校验未通过，正在调整' }, 'r1');
+  assert.equal(b.tasks[0].note, '方案校验未通过，正在调整');
+  b = applyAgentProgressEvent(b, { task_id: 'm1', agent: 'main', stage: 'completed', attempt: 2 }, 'r1');
+  assert.equal(b.tasks[0].note, undefined);
+
+  // Vision rework + main arbitration rework counts as 1 rework round, not 2
+  const summary = summarizeAgentBoard(
+    {
+      mode: 'subagents',
+      tasks: [
+        { id: 't1', run_id: 'r1', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't2', run_id: 'r1', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't3', run_id: 'r1', role: 'cad_vision', state: 'rework', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't4', run_id: 'r1', role: 'main', state: 'rework', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't5', run_id: 'r1', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+      ],
+      messages: [],
+    },
+    'awaiting_confirmation'
+  );
+  assert.equal(summary.headline, '方案已核对就绪（含 1 次返工）· 待确认');
 });
 
 test('cache keys isolate by server, identity, project, and run without leaking tokens', () => {
@@ -255,27 +322,27 @@ test('findInvalidAgentModelRoles flags deleted model configs', () => {
   const invalid = findInvalidAgentModelRoles(
     {
       main: 'cfg-valid',
-      audit: 'cfg-deleted',
+      review: 'cfg-deleted',
       simulation: 'cfg-also-deleted',
     },
     new Set(['cfg-valid'])
   );
-  assert.deepEqual(invalid, ['simulation', 'audit']);
+  assert.deepEqual(invalid, ['simulation', 'review']);
 });
 
 test('normalizeAgentBoard handles malformed inputs safely', () => {
   const board = normalizeAgentBoard({
-    mode: 'team',
+    mode: 'subagents',
     tasks: [
-      { id: 't1', run_id: 'r1', role: 'audit', state: 'completed', attempt: 1, skills: ['pressure'], created_at: 't', finished_at: 't2' },
+      { id: 't1', run_id: 'r1', role: 'review', state: 'completed', attempt: 1, skills: ['pressure'], created_at: 't', finished_at: 't2' },
       { id: '', run_id: 'r1', role: 'bad' },
     ],
     messages: [
-      { id: 5, run_id: 'r1', sender: 'audit', recipient: 'main', body: 'line1\nline2', created_at: 't' },
-      { id: 5, run_id: 'r1', sender: 'audit', recipient: 'main', body: 'dup', created_at: 't' },
+      { id: 5, run_id: 'r1', sender: 'review', recipient: 'main', body: 'line1\nline2', created_at: 't' },
+      { id: 5, run_id: 'r1', sender: 'review', recipient: 'main', body: 'dup', created_at: 't' },
     ],
   });
-  assert.equal(board.mode, 'team');
+  assert.equal(board.mode, 'subagents');
   assert.equal(board.tasks.length, 1);
   assert.equal(board.messages.length, 1);
   assert.equal(board.messages[0].body, 'line1\nline2');
@@ -326,12 +393,12 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
     if (url.endsWith('/api/runs/run1/agents')) {
       return new Response(
         JSON.stringify({
-          mode: 'team',
+          mode: 'subagents',
           tasks: [
             {
               id: 't1',
               run_id: 'run1',
-              role: 'audit',
+              role: 'review',
               state: 'completed',
               attempt: 1,
               skills: ['ports'],
@@ -343,7 +410,7 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
             {
               id: 1,
               run_id: 'run1',
-              sender: 'audit',
+              sender: 'review',
               recipient: 'main',
               body: '端口匹配正常',
               created_at: '2026-12-15T02:00:01Z',
@@ -359,9 +426,9 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
         return new Response(null, { status: 409 });
       }
       const ssePayload = [
-        'id: 2\nevent: agent.progress\ndata: {"task_id":"t1","agent":"audit","stage":"running","attempt":1}\n\n',
-        'id: 2\nevent: agent.progress\ndata: {"task_id":"t1","agent":"audit","stage":"running","attempt":1}\n\n',
-        'id: 3\nevent: agent.message\ndata: {"sender":"audit","recipient":"main","message_id":1}\n\n',
+        'id: 2\nevent: agent.progress\ndata: {"task_id":"t1","agent":"review","stage":"running","attempt":1}\n\n',
+        'id: 2\nevent: agent.progress\ndata: {"task_id":"t1","agent":"review","stage":"running","attempt":1}\n\n',
+        'id: 3\nevent: agent.message\ndata: {"sender":"review","recipient":"main","message_id":1}\n\n',
         'id: 4\nevent: run.status\ndata: {"status":"completed"}\n\n',
       ].join('');
       return new Response(ssePayload, {
@@ -396,8 +463,8 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
       'p1',
       {
         message: '核对芯片',
-        agent_mode: 'team',
-        agent_models: { audit: '22222222222222222222222222222222' },
+        review_level: 'strict',
+        agent_models: { review: '22222222222222222222222222222222' },
       },
       'idem-key-12345678',
       { supportsAgentModes: true }
@@ -405,13 +472,13 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
     assert.equal(capturedIdempotencyKey, 'idem-key-12345678');
     assert.deepEqual(capturedBody, {
       message: '核对芯片',
-      agent_mode: 'team',
-      agent_models: { audit: '22222222222222222222222222222222' },
+      review_level: 'strict',
+      agent_models: { review: '22222222222222222222222222222222' },
     });
 
     const board = await fetchRunAgents('run1');
-    assert.equal(board.mode, 'team');
-    assert.equal(board.tasks[0].role, 'audit');
+    assert.equal(board.mode, 'subagents');
+    assert.equal(board.tasks[0].role, 'review');
     assert.equal(board.messages[0].body, '端口匹配正常');
 
     const progressEvents: AgentProgressEvent[] = [];
@@ -437,7 +504,7 @@ test('startAgentRun, fetchRunAgents and subscribeRunEvents handle SSE deduplicat
     });
 
     assert.equal(progressEvents.length, 1); // duplicate SSE id=2 ignored
-    assert.equal(progressEvents[0].agent, 'audit');
+    assert.equal(progressEvents[0].agent, 'review');
     assert.equal(messageEvents.length, 1);
     assert.equal(messageEvents[0].message_id, 1);
     assert.ok(reconnects >= 1);
@@ -516,7 +583,7 @@ test('cancelRun, submitDecision, and MODEL_CONFIG_NOT_FOUND preserve API contrac
       () =>
         startAgentRun(
           'p1',
-          { message: 'test', agent_mode: 'team', agent_models: { audit: 'deadbeefdeadbeefdeadbeefdeadbeef' } },
+          { message: 'test', agent_models: { review: 'deadbeefdeadbeefdeadbeefdeadbeef' } },
           undefined,
           { supportsAgentModes: true }
         ),
@@ -539,9 +606,9 @@ test('cancelRun, submitDecision, and MODEL_CONFIG_NOT_FOUND preserve API contrac
   }
 });
 
-test('summarizeAgentBoard reflects board.mode accurately for history and awaiting_confirmation', () => {
-  const teamBoard: AgentBoard = {
-    mode: 'team',
+test('summarizeAgentBoard reflects rework and awaiting_confirmation accurately', () => {
+  const reworkBoard: AgentBoard = {
+    mode: 'subagents',
     tasks: [
       { id: 't1', run_id: 'r1', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: '', finished_at: null },
       { id: 't2', run_id: 'r1', role: 'cad', state: 'rework', attempt: 1, skills: [], created_at: '', finished_at: null },
@@ -549,8 +616,8 @@ test('summarizeAgentBoard reflects board.mode accurately for history and awaitin
     ],
     messages: [],
   };
-  const awaiting = summarizeAgentBoard(teamBoard, 'awaiting_confirmation');
-  assert.equal(awaiting.modeLabel, '团队协作');
+  const awaiting = summarizeAgentBoard(reworkBoard, 'awaiting_confirmation');
+  assert.equal(awaiting.modeLabel, '标准工程');
   assert.match(awaiting.headline, /含 1 次返工/);
 
   const expertBoard: AgentBoard = {
@@ -561,7 +628,7 @@ test('summarizeAgentBoard reflects board.mode accurately for history and awaitin
     messages: [],
   };
   const conflict = summarizeAgentBoard(expertBoard, 'needs_input');
-  assert.equal(conflict.modeLabel, '专家协作');
+  assert.equal(conflict.modeLabel, '标准工程');
   assert.equal(conflict.tone, 'warning');
   assert.equal(conflict.headline, '需要补充信息');
 });
@@ -712,12 +779,12 @@ test('truncated trace distinguishes missing reasoning usage and malformed argume
   assert.match(detail, /cad_workspace · 参数未解析 · 42 字符/);
 });
 
-test('execution trace preserves parallel review, rework, live steps and cancellation', () => {
+test('execution trace preserves parallel vision+simulation, rework, live steps and cancellation', () => {
   const records: TraceEvent[] = [];
   const push = (data: Record<string, unknown>, type = 'agent.trace') =>
     records.push({ id: records.length + 1, type, data: { timestamp: new Date().toISOString(), ...data } });
   for (const [id, role, parents] of [
-    ['a','main',[]], ['b','cad',['a']], ['c','review',['b']], ['d','audit',['b']], ['e','cad',['c','d']],
+    ['a','main',[]], ['b','cad',['a']], ['c','cad_vision',['b']], ['d','simulation',['b']], ['e','cad',['c','d']],
   ]) push({ task_id: id, agent: role, parents, phase: 'start' });
   const cad = { task_id: 'e', agent: 'cad', tool: 'cad_workspace', action: 'patch', attempt: 2 };
   push({...cad, phase:'tool_start'});
@@ -845,7 +912,7 @@ test('shouldSyncNewTaskMetadata detects new tasks synchronously outside React st
     true
   );
   const existingBoard: AgentBoard = {
-    mode: 'team',
+    mode: 'subagents',
     tasks: [
       {
         id: 't1',
@@ -865,9 +932,9 @@ test('shouldSyncNewTaskMetadata detects new tasks synchronously outside React st
     shouldSyncNewTaskMetadata(existingBoard, { task_id: 't1', agent: 'cad', stage: 'retry', attempt: 2 }, 'parsing'),
     false
   );
-  // Brand new parallel audit task triggers metadata sync
+  // Brand new parallel simulation task triggers metadata sync
   assert.equal(
-    shouldSyncNewTaskMetadata(existingBoard, { task_id: 't2', agent: 'audit', stage: 'running', attempt: 1 }, 'parsing'),
+    shouldSyncNewTaskMetadata(existingBoard, { task_id: 't2', agent: 'simulation', stage: 'running', attempt: 1 }, 'parsing'),
     true
   );
   // Late running event after run is cancelled is ignored
@@ -878,21 +945,19 @@ test('shouldSyncNewTaskMetadata detects new tasks synchronously outside React st
 });
 
 test('clampAgentMode aligns mode to server-supported agent_modes', () => {
-  assert.equal(clampAgentMode('subagents', ['team']), 'team');
-  assert.equal(clampAgentMode('team', ['subagents']), 'subagents');
-  assert.equal(clampAgentMode('team', ['subagents', 'team']), 'team');
+  assert.equal(clampAgentMode('subagents', ['subagents']), 'subagents');
   assert.equal(clampAgentMode('subagents', []), 'subagents');
 });
 
 test('summarizeAgentBoard does not mark completed collaboration as failed when post-approval engineering fails', () => {
   const completedBoard: AgentBoard = {
-    mode: 'team',
+    mode: 'subagents',
     tasks: [
       { id: 't1', run_id: 'r1', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: '', finished_at: '' },
       { id: 't2', run_id: 'r1', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: '', finished_at: '' },
-      { id: 't3', run_id: 'r1', role: 'simulation', state: 'completed', attempt: 1, skills: ['ports'], created_at: '', finished_at: '' },
-      { id: 't4', run_id: 'r1', role: 'review', state: 'completed', attempt: 1, skills: ['ports'], created_at: '', finished_at: '' },
-      { id: 't5', run_id: 'r1', role: 'audit', state: 'completed', attempt: 1, skills: ['ports'], created_at: '', finished_at: '' },
+      { id: 't3', run_id: 'r1', role: 'cad_vision', state: 'completed', attempt: 1, skills: [], created_at: '', finished_at: '' },
+      { id: 't4', run_id: 'r1', role: 'simulation', state: 'completed', attempt: 1, skills: ['ports'], created_at: '', finished_at: '' },
+      { id: 't5', run_id: 'r1', role: 'review', state: 'completed', attempt: 1, skills: ['ports'], created_at: '', finished_at: '' },
     ],
     messages: [],
   };
@@ -905,7 +970,7 @@ test('summarizeAgentBoard does not mark completed collaboration as failed when p
   // Pre-approval failure without a failed task still surfaces as collaboration error
   const beforeApprovalFail = summarizeAgentBoard(completedBoard, 'failed', { hasEngineeringPhase: false });
   assert.equal(beforeApprovalFail.tone, 'error');
-  assert.equal(beforeApprovalFail.headline, '协作执行异常');
+  assert.equal(beforeApprovalFail.headline, '任务执行异常');
 
   // If an agent task itself (e.g. post-solve analysis) failed, still report error
   const failedTaskBoard: AgentBoard = {
@@ -917,7 +982,7 @@ test('summarizeAgentBoard does not mark completed collaboration as failed when p
   };
   const taskFailed = summarizeAgentBoard(failedTaskBoard, 'failed', { hasEngineeringPhase: true });
   assert.equal(taskFailed.tone, 'error');
-  assert.equal(taskFailed.headline, '协作执行异常');
+  assert.equal(taskFailed.headline, '任务执行异常');
 });
 
 test('deriveViewportBuffers shows CAD and simulation buffers during planning/engineering and clears on completion or failure', () => {
@@ -938,7 +1003,7 @@ test('deriveViewportBuffers shows CAD and simulation buffers during planning/eng
 
   // 1. During AI planning (CAD compiling)
   const planningBoard: AgentBoard = {
-    mode: 'team',
+    mode: 'subagents',
     tasks: [
       { id: 't1', run_id: 'run1', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: '', finished_at: '' },
       { id: 't2', run_id: 'run1', role: 'cad', state: 'running', attempt: 1, skills: [], created_at: '', finished_at: null },
@@ -1219,7 +1284,7 @@ test('deriveViewportBuffers marks CAD as active (rework) and downstream steps pe
   assert.equal(cadStep?.status, 'active');
   assert.ok(cadStep?.label.includes('返工重绘'));
   assert.equal(visionStep?.status, 'pending');
-  assert.equal(reviewStep?.status, 'pending');
+  assert.equal(reviewStep, undefined);
 
   // Round 2 vision re-check after Round 1 vision exited with 'rework' and Round 1 sim completed
   const buffers2 = deriveViewportBuffers({

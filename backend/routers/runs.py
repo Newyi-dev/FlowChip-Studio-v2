@@ -139,7 +139,7 @@ def register_run_routes(app: FastAPI) -> None:
                 stored_agent_models["_reasoning_effort"] = body.reasoning_effort
             conn.execute(
                 "INSERT INTO agent_settings VALUES(?,?,?)",
-                (run_id, body.agent_mode, llm.encrypt(stored_agent_models)),
+                (run_id, body.review_level, llm.encrypt(stored_agent_models)),
             )
             remember(conn, identity, scope, key, fingerprint, run_id)
             event(conn, run_id, "run.status", status="queued")
@@ -160,21 +160,38 @@ def register_run_routes(app: FastAPI) -> None:
                 for t in conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY rowid", (run_id,))
             ]
             by_id = {t["id"]: t for t in tasks}
+            last_stage: dict[str, str] = {}
             for item in conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id", (run_id,)):
                 payload = json.loads(item[0])
-                task = by_id.get(payload.get("task_id"))
-                if task and "budget" in payload:
+                tid = payload.get("task_id")
+                task = by_id.get(tid)
+                if not task:
+                    continue
+                stage = str(payload.get("stage") or "")
+                prev_stage = last_stage.get(tid, "")
+                if stage:
+                    last_stage[tid] = stage
+                    if task.get("state") == "running":
+                        task["stage"] = stage
+                if "budget" in payload:
                     task["metrics"] = {
                         key: payload.get(key, 0)
                         for key in ("steps", "max_steps", "used", "budget", "revision", "input_used", "total_used")
                     }
-                    if payload.get("note"):
-                        task["note"] = payload["note"]
+                note = payload.get("note")
+                if note:
+                    task["note"] = note
+                elif stage in ("completed", "cancelled") and prev_stage == "retry":
+                    task.pop("note", None)
+                elif stage in ("completed", "cancelled") and isinstance(task.get("note"), str):
+                    if any(tok in task["note"] for tok in ("正在", "重试", "继续生成", "耗时过长", "长度上限")):
+                        task.pop("note", None)
             messages = [
                 dict(m)
                 for m in conn.execute("SELECT * FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))
             ]
-            return {"mode": row["mode"] if row else "subagents", "tasks": tasks, "messages": messages}
+            review_level = row["mode"] if row and row["mode"] in {"fast", "standard", "strict"} else "standard"
+            return {"mode": "subagents", "review_level": review_level, "tasks": tasks, "messages": messages}
 
     @app.post("/api/runs/{run_id}/cancel")
     def cancel_run(run_id: ID, identity: Owner):
@@ -207,6 +224,93 @@ def register_run_routes(app: FastAPI) -> None:
                 )
             set_run(conn, run_id, "cancelled", pending=None, error="USER_CANCELLED")
             return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+    @app.post("/api/runs/{run_id}/signal")
+    def signal_run(run_id: ID, body: dict, identity: Owner):
+        kind = str((body or {}).get("kind") or "steer").strip().lower()
+        if kind not in {"steer", "pause", "resume"}:
+            raise HTTPException(400, "INVALID_SIGNAL_KIND")
+        msg = str((body or {}).get("message") or "").strip()[:1200]
+        if kind == "steer" and not msg:
+            raise HTTPException(400, "EMPTY_SIGNAL_MESSAGE")
+        with db(write=True) as conn:
+            row = scoped(conn, "runs", run_id, identity)
+            if row["status"] not in ("queued", "parsing", "engineering"):
+                raise HTTPException(409, "RUN_NOT_ACTIVE")
+            if kind == "steer":
+                cur = conn.execute(
+                    "INSERT INTO agent_messages(run_id,sender,recipient,body,created_at) VALUES(?,?,?,?,?)",
+                    (run_id, "user", "main", f"【运行中热插话】{msg}", now()),
+                )
+                event(conn, run_id, "agent.message", sender="user", recipient="main", message_id=cur.lastrowid)
+                event(conn, run_id, "agent.signal", kind="steer", message=msg)
+            else:
+                event(conn, run_id, "agent.signal", kind=kind, message=msg)
+            return {"ok": True, "run_id": run_id, "kind": kind}
+
+    @app.get("/api/runs/{run_id}/revisions")
+    def run_revisions(run_id: ID, identity: Owner):
+        with db() as conn:
+            row = scoped(conn, "runs", run_id, identity)
+        raw = row["checkpoint_state"]
+        if not raw:
+            return {"run_id": run_id, "revisions": []}
+        try:
+            cp = json.loads(raw)
+        except Exception:
+            return {"run_id": run_id, "revisions": []}
+        history = cp.get("history") if isinstance(cp, dict) else []
+        items = []
+        for entry in (history or []):
+            if not isinstance(entry, dict) or not isinstance(entry.get("script"), dict):
+                continue
+            sc = entry["script"]
+            items.append({
+                "revision": int(entry.get("revision") or 0),
+                "channel_height": sc.get("channel_height"),
+                "fillet_radius_um": sc.get("fillet_radius_um"),
+                "summary": sc.get("script_summary") or "",
+                "lines": len(str(sc.get("script_code") or "").splitlines()),
+            })
+        return {"run_id": run_id, "revisions": items}
+
+    @app.post("/api/runs/{run_id}/revisions/{rev}/preview")
+    def preview_run_revision(run_id: ID, rev: int, identity: Owner):
+        with db() as conn:
+            row = scoped(conn, "runs", run_id, identity)
+        raw = row["checkpoint_state"]
+        if not raw:
+            raise HTTPException(404, "NO_CHECKPOINT_REVISIONS")
+        try:
+            cp = json.loads(raw)
+        except Exception:
+            raise HTTPException(422, "INVALID_CHECKPOINT_STATE")
+        if not isinstance(cp, dict):
+            raise HTTPException(422, "INVALID_CHECKPOINT_STATE")
+        target = next(
+            (e["script"] for e in (cp.get("history") or []) if isinstance(e, dict) and int(e.get("revision") or 0) == rev),
+            None,
+        )
+        if not isinstance(target, dict) or not target.get("script_code"):
+            raise HTTPException(404, "REVISION_NOT_FOUND")
+        from engineering.cad import preview as cad_preview
+        try:
+            design = Design.model_validate({
+                "chip_type": "script",
+                "geometry": {
+                    "unit": "um",
+                    "channel_height": target.get("channel_height") or 50,
+                    "fillet_radius_um": target.get("fillet_radius_um"),
+                    "script_code": target["script_code"],
+                    "script_summary": target.get("script_summary") or f"修订 #{rev}",
+                    "key_params": target.get("key_params"),
+                },
+                "simulation": None,
+            })
+            preview_data = cad_preview(design)
+        except Exception as exc:
+            raise HTTPException(422, f"REVISION_PREVIEW_FAILED: {exc}") from exc
+        return {"revision": rev, "design": design.model_dump(mode="json"), "preview": preview_data}
 
     @app.post("/api/projects/{project_id}/design-runs", status_code=202)
     def design_run(
@@ -329,7 +433,7 @@ def register_run_routes(app: FastAPI) -> None:
                         if state_row is None:
                             return
                         state = state_row[0]
-                        trace_filter = (" AND type IN ('agent.trace','agent.progress','tool.progress','run.status','run.error')"
+                        trace_filter = (" AND type IN ('agent.trace','agent.progress','agent.signal','tool.progress','run.status','run.error')"
                                         if trace_only else "")
                         batch = conn.execute(
                             "SELECT * FROM events WHERE run_id=? AND id>?" + trace_filter + " ORDER BY id LIMIT 100",

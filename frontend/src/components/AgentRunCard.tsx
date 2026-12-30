@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,13 +10,15 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  Eye,
   FileSearch,
+  History,
   ListChecks,
   Loader2,
   MessageSquareText,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
+  Sparkles,
   Square,
   Users,
   Waves,
@@ -30,9 +32,11 @@ import {
   getAgentRoleLabel,
   getTaskShortStateLabel,
   getTaskStateLabel,
+  isMainArbitrationTask,
   summarizeAgentBoard,
 } from '../utils/agentBoardState';
 import { formatTokenCount } from '../utils/modelSelection';
+import { fetchRunRevisions, type RunRevisionSummary } from '../api';
 
 export interface AgentRunCardProps {
   runId: string;
@@ -46,9 +50,10 @@ export interface AgentRunCardProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onRetryLoad?: () => void;
+  onCheckoutRevision?: (runId: string, rev: number) => void;
 }
 
-type DetailPanel = 'none' | 'messages' | 'details';
+type DetailPanel = 'none' | 'messages' | 'details' | 'revisions';
 
 function useIsMobileViewport(breakpoint = 768): boolean {
   const [isMobile, setIsMobile] = useState<boolean>(() =>
@@ -73,14 +78,17 @@ function renderRoleIcon(role: string) {
       return <Bot className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'cad':
       return <Cpu className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'cad_vision':
+    case 'comsol_vision':
+      return <Eye className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'simulation':
       return <Waves className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'review':
       return <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />;
-    case 'audit':
-      return <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'analysis':
       return <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'principle_distiller':
+      return <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />;
     default:
       return <Users className="h-3.5 w-3.5" aria-hidden="true" />;
   }
@@ -107,7 +115,7 @@ function renderStateIcon(task: AgentTask) {
 
 const MessageList: React.FC<{ messages: AgentMessage[] }> = ({ messages }) => {
   if (messages.length === 0) {
-    return <div className="agent-subpanel-empty">暂无协作消息</div>;
+    return <div className="agent-subpanel-empty">暂无执行消息</div>;
   }
   return (
     <div className="agent-msg-list">
@@ -156,7 +164,11 @@ const TaskDetailsPanel: React.FC<{ board: AgentBoard }> = ({ board }) => {
                     </span>
                     <span className={`agent-state-chip state-${task.state}`}>
                       {renderStateIcon(task)}
-                      <span>{getTaskStateLabel(task)}</span>
+                      <span>
+                        {getTaskStateLabel(task, {
+                          isArbitration: isMainArbitrationTask(board.tasks, task),
+                        })}
+                      </span>
                     </span>
                   </div>
                   <div className="agent-detail-meta-grid">
@@ -198,7 +210,7 @@ const TaskDetailsPanel: React.FC<{ board: AgentBoard }> = ({ board }) => {
 
       {board.messages.length > 0 && (
         <div className="agent-details-section">
-          <div className="agent-details-heading">本轮协作消息 ({board.messages.length})</div>
+          <div className="agent-details-heading">本轮执行消息 ({board.messages.length})</div>
           <MessageList messages={board.messages} />
         </div>
       )}
@@ -218,9 +230,21 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
   expanded,
   onToggleExpand,
   onRetryLoad,
+  onCheckoutRevision,
 }) => {
   const [activePanel, setActivePanel] = useState<DetailPanel>('none');
+  const [revisions, setRevisions] = useState<RunRevisionSummary[] | null>(null);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const runIdRef = useRef(runId);
+  runIdRef.current = runId;
   const isMobile = useIsMobileViewport();
+
+  // Reset panel & cached revision list whenever runId changes
+  useEffect(() => {
+    setActivePanel('none');
+    setRevisions(null);
+    setRevisionsLoading(false);
+  }, [runId]);
 
   // Close mobile drawer on Escape
   useEffect(() => {
@@ -252,7 +276,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
         >
           <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           <Users className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>查看协作记录</span>
+          <span>查看执行记录</span>
         </button>
       </div>
     );
@@ -276,7 +300,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
       <div className="agent-run-card agent-run-card-error" data-run-id={runId}>
         <div className="agent-card-error-row">
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />
-          <span className="truncate">协作详情加载失败：{error}</span>
+          <span className="truncate">执行详情加载失败：{error}</span>
           {onRetryLoad && (
             <button type="button" className="agent-inline-retry" onClick={onRetryLoad}>
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -294,7 +318,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
       <div className="agent-run-card" data-run-id={runId}>
         <div className="agent-card-loading-row">
           <Loader2 className="fc-spin h-3.5 w-3.5" aria-hidden="true" />
-          <span>正在加载协作记录…</span>
+          <span>正在加载执行记录…</span>
         </div>
       </div>
     );
@@ -347,7 +371,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
         <span className="agent-card-meta-right">
           {loading && <Loader2 className="fc-spin h-3 w-3 text-[var(--text-3)]" aria-hidden="true" />}
           {board.messages.length > 0 && (
-            <span className="agent-meta-pill" title={`${board.messages.length} 条协作消息`}>
+            <span className="agent-meta-pill" title={`${board.messages.length} 条执行消息`}>
               <MessageSquareText className="h-3 w-3" aria-hidden="true" />
               <span>{board.messages.length}</span>
             </span>
@@ -360,7 +384,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
           {error && (
             <div className="agent-card-error-row">
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />
-              <span className="truncate">同步协作记录失败：{error}</span>
+              <span className="truncate">同步执行记录失败：{error}</span>
               {onRetryLoad && (
                 <button type="button" className="agent-inline-retry" onClick={onRetryLoad}>
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -411,7 +435,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             );
           })()}
           {board.tasks.length > 0 && (
-            <ul className="agent-task-list" aria-label="协作任务列表">
+            <ul className="agent-task-list" aria-label="执行任务列表">
               {board.tasks.map((task) => {
                 const durText = formatTaskDuration(task.created_at, task.finished_at);
                 return (
@@ -427,7 +451,11 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                     <span className="agent-task-status">
                       <span className={`agent-state-chip state-${task.state}`}>
                         {renderStateIcon(task)}
-                        <span>{getTaskShortStateLabel(task)}</span>
+                        <span>
+                          {getTaskShortStateLabel(task, {
+                            isArbitration: isMainArbitrationTask(board.tasks, task),
+                          })}
+                        </span>
                       </span>
                       {task.attempt > 1 && (
                         <span className="agent-attempt-pill">第 {task.attempt} 次</span>
@@ -466,7 +494,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                 onClick={() => togglePanel('messages')}
               >
                 <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>协作消息 ({board.messages.length})</span>
+                <span>执行消息 ({board.messages.length})</span>
               </button>
             )}
             <button
@@ -478,6 +506,35 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
               <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
               <span>任务详情</span>
             </button>
+            {onCheckoutRevision &&
+              board.tasks.some((t) => (t.metrics?.revision ?? 0) >= 2) && (
+                <button
+                  type="button"
+                  className={`agent-action-btn ${activePanel === 'revisions' ? 'active' : ''}`}
+                  aria-expanded={activePanel === 'revisions'}
+                  onClick={() => {
+                    const next = activePanel === 'revisions' ? 'none' : 'revisions';
+                    setActivePanel(next);
+                    if (next === 'revisions') {
+                      const targetRunId = runId;
+                      setRevisionsLoading(true);
+                      void fetchRunRevisions(targetRunId)
+                        .then((res) => {
+                          if (runIdRef.current === targetRunId) setRevisions(res.revisions || []);
+                        })
+                        .catch(() => {
+                          if (runIdRef.current === targetRunId) setRevisions([]);
+                        })
+                        .finally(() => {
+                          if (runIdRef.current === targetRunId) setRevisionsLoading(false);
+                        });
+                    }
+                  }}
+                >
+                  <History className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>修订快照</span>
+                </button>
+              )}
           </div>
 
           {!isMobile && activePanel === 'messages' && (
@@ -489,6 +546,42 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
           {!isMobile && activePanel === 'details' && (
             <div className="agent-inline-panel">
               <TaskDetailsPanel board={board} />
+            </div>
+          )}
+
+          {!isMobile && activePanel === 'revisions' && (
+            <div className="agent-inline-panel">
+              {revisionsLoading ? (
+                <div className="px-2 py-2 text-[11.5px] text-[var(--text-3)]">正在加载修订快照…</div>
+              ) : !revisions || revisions.length === 0 ? (
+                <div className="px-2 py-2 text-[11.5px] text-[var(--text-3)]">暂无可回滚的草稿修订快照</div>
+              ) : (
+                <div className="flex flex-col gap-1.5 p-1">
+                  {revisions.map((item) => (
+                    <div
+                      key={item.revision}
+                      className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11.5px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="mono font-semibold text-[var(--text)]">修订 #{item.revision}</span>
+                        <span className="ml-2 text-[11px] text-[var(--text-3)]">
+                          {item.lines} 行{item.channel_height ? ` · H=${item.channel_height} μm` : ''}
+                        </span>
+                        {item.summary && (
+                          <div className="truncate text-[11px] text-[var(--text-2)]">{item.summary}</div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onCheckoutRevision?.(runId, item.revision)}
+                        className="fc-btn fc-btn-secondary h-6 shrink-0 px-2 text-[11px]"
+                      >
+                        切换预览
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -505,12 +598,12 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             className="agent-drawer-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label={activePanel === 'messages' ? '协作消息' : '任务详情'}
+            aria-label={activePanel === 'messages' ? '执行消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}
           >
             <div className="agent-drawer-head">
               <div className="agent-drawer-title">
                 <span className={`agent-mode-pill mode-${board.mode}`}>{summary.modeLabel}</span>
-                <strong>{activePanel === 'messages' ? '协作消息' : '任务详情'}</strong>
+                <strong>{activePanel === 'messages' ? '执行消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}</strong>
               </div>
               <button
                 type="button"
@@ -524,6 +617,41 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             <div className="agent-drawer-body fc-scroll">
               {activePanel === 'messages' ? (
                 <MessageList messages={board.messages} />
+              ) : activePanel === 'revisions' ? (
+                revisionsLoading ? (
+                  <div className="px-2 py-2 text-[11.5px] text-[var(--text-3)]">正在加载修订快照…</div>
+                ) : !revisions || revisions.length === 0 ? (
+                  <div className="px-2 py-2 text-[11.5px] text-[var(--text-3)]">暂无可回滚的草稿修订快照</div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 p-1">
+                    {revisions.map((item) => (
+                      <div
+                        key={item.revision}
+                        className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11.5px]"
+                      >
+                        <div className="min-w-0">
+                          <span className="mono font-semibold text-[var(--text)]">修订 #{item.revision}</span>
+                          <span className="ml-2 text-[11px] text-[var(--text-3)]">
+                            {item.lines} 行{item.channel_height ? ` · H=${item.channel_height} μm` : ''}
+                          </span>
+                          {item.summary && (
+                            <div className="truncate text-[11px] text-[var(--text-2)]">{item.summary}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCheckoutRevision?.(runId, item.revision);
+                            setActivePanel('none');
+                          }}
+                          className="fc-btn fc-btn-secondary h-6 shrink-0 px-2 text-[11px]"
+                        >
+                          切换预览
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )
               ) : (
                 <TaskDetailsPanel board={board} />
               )}

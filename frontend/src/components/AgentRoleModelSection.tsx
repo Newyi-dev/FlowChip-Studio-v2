@@ -198,7 +198,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       <div className="role-models-head">
         <div className="flex items-center gap-2">
           <Users className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
-          <span>角色模型</span>
+          <span>专属模型分配</span>
         </div>
         <div className="flex items-center gap-1.5">
           {hasCandidates && !smartAssigning && (
@@ -236,7 +236,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       </div>
 
       <p className="role-models-desc">
-        为不同协作角色指定独立的模型连接，默认继承本轮所选模型（总控与审查角色会自动启用低思考加速模式）。点击「一键智能推荐」会先实测候选模型连通性与视觉支持，仅分配测试通过的模型，并对超时节点自动打上「⏱超时」标记。
+        为不同工作环节指定独立的模型连接，默认继承本轮所选模型（总控与审查环节会自动启用低思考加速模式）。点击「一键智能推荐」会先实测候选模型连通性与视觉支持，仅分配测试通过的模型，并对超时节点自动打上「⏱超时」标记。
       </p>
 
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11.5px]">
@@ -259,7 +259,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           type="button"
           disabled={manualSweeping || smartAssigning}
           onClick={() => void handleManualSweep()}
-          title="立即测试默认模型及已分配的角色模型，并更新超时/正常标记"
+          title="立即测试默认模型及已分配的专属模型，并更新超时/正常标记"
           className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
         >
           <RefreshCw className={`h-3 w-3 ${manualSweeping ? 'fc-spin' : ''}`} />
@@ -294,7 +294,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       {hasAnyInvalid && (
         <div className="mb-2.5 flex items-start gap-2 rounded-md border border-[var(--warning)] bg-[var(--warning-soft)] px-2.5 py-2 text-[11.5px]">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
-          <span>部分角色的已保存连接已失效，请重新选择可用连接或恢复继承本轮模型。</span>
+          <span>部分环节的已保存连接已失效，请重新选择可用连接或恢复继承本轮模型。</span>
         </div>
       )}
 
@@ -316,11 +316,6 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                 <div className="role-model-info">
                   <div className="role-model-title">
                     <strong>{meta.label}</strong>
-                    {meta.teamOnly && (
-                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
-                        仅团队模式生效
-                      </span>
-                    )}
                     {isInvalid && (
                       <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
                         连接已失效
@@ -373,7 +368,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                         const cfg = modelConfigs.find((c) => c.id === configId);
                         const mid = modelOverride || cfg?.model || '';
                         if (mid && classifyModel(mid).isExpensive) {
-                          onToast(`提醒：「${mid}」属于高消耗/深度思考模型，多轮协作费用上升较快；日常画草图建议优先选 Flash / Plus 等高性价比模型`);
+                          onToast(`提醒：「${mid}」属于高消耗/深度思考模型，多轮执行费用上升较快；日常画草图建议优先选 Flash / Plus 等高性价比模型`);
                         }
                       }
                     }}
@@ -433,7 +428,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       title={
                         isVisionRole
                           ? '发送测试图片验证该模型是否支持视觉输入且已授权'
-                          : '测试该角色所选模型的连通性与工具调用'
+                          : '测试该环节所选模型的连通性与工具调用'
                       }
                       className="fc-btn fc-btn-secondary h-7 shrink-0 px-2 text-[11px]"
                     >

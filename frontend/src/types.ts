@@ -218,6 +218,7 @@ export interface Geometry {
   script_code?: string | null;
   script_summary?: string | null;
   key_params?: Record<string, string> | null;
+  script_params?: Record<string, number> | null;
 }
 
 export interface StorageStats {
@@ -246,6 +247,9 @@ export interface Simulation {
   outlet_port_names?: string[] | null;
   single_unit_only?: boolean | null;
   mesh_level?: number | null;
+  inlet_mode?: 'flow_rate' | 'pressure';
+  inlet_pressure_pa?: number[] | null;
+  shallow_channel?: boolean;
 }
 
 export interface Design {
@@ -262,7 +266,20 @@ export interface PortInfo {
   diameter_um?: number | null;
   port_diameter_um?: number | null;
   reservoir_center_um?: [number, number, number] | null;
+  lead_width_um?: number | null;
+  lead_length_um?: number | null;
+  lead_segment_um?: [[number, number], [number, number]] | null;
   layer?: string;
+}
+
+export interface ScriptParamDef {
+  key: string;
+  label: string;
+  value: number;
+  default: number;
+  unit: string;
+  min?: number | null;
+  max?: number | null;
 }
 
 export interface PreviewShape {
@@ -278,15 +295,20 @@ export interface PreviewShape {
 }
 
 export interface PreviewAnnotation {
-  kind: 'linear' | 'angle';
+  id?: string;
+  kind: 'linear' | 'angle' | 'dim';
   p1: [number, number];
   p2: [number, number];
   vertex?: [number, number];
   offset?: number;
   radius?: number;
   value_um?: number;
+  length_um?: number;
   value_deg?: number;
   label: string;
+  auto?: boolean;
+  recommended?: boolean;
+  category?: 'manual' | 'macro' | 'stage' | 'feature' | 'angle' | string;
 }
 
 export interface PreviewData {
@@ -296,6 +318,7 @@ export interface PreviewData {
   shapes?: PreviewShape[];
   ports: PortInfo[];
   annotations?: PreviewAnnotation[];
+  param_defs?: ScriptParamDef[];
 }
 
 export interface PendingDecision {
@@ -436,11 +459,12 @@ export interface ActiveModelSummary {
   source: 'user' | 'env';
 }
 
-export type AgentMode = 'subagents' | 'team';
+export type AgentMode = 'subagents';
 
-export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'audit' | 'analysis';
+export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'analysis';
 
 export type ReasoningDepth = 'auto' | 'off' | 'low' | 'medium' | 'high';
+export type ReviewLevel = 'fast' | 'standard' | 'strict';
 
 export type AgentModels = Partial<Record<AgentRole, string>>;
 
@@ -482,6 +506,7 @@ export interface AgentMessage {
 
 export interface AgentBoard {
   mode: AgentMode;
+  review_level?: ReviewLevel;
   tasks: AgentTask[];
   messages: AgentMessage[];
 }
@@ -507,9 +532,9 @@ export interface StartAgentRunPayload {
   parent_version_id?: string | null;
   model_config_id?: string | null;
   model?: string | null;
-  agent_mode?: AgentMode | null;
   agent_models?: AgentModels | null;
   reasoning_effort?: ReasoningDepth | null;
+  review_level?: ReviewLevel | null;
 }
 
 export interface Capabilities {

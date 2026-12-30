@@ -453,11 +453,21 @@ class Geometry(Strict):
     script_code: str | None = Field(default=None, min_length=10, max_length=40_000)
     script_summary: str | None = Field(default=None, max_length=500)
     key_params: dict[str, str] | None = Field(default=None, max_length=20)
+    script_params: dict[str, float] | None = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def normalize_fillet(self):
         if self.fillet_radius_um is not None and self.fillet_radius_um <= 0:
             self.fillet_radius_um = 0.0
+        if self.script_params is not None:
+            cleaned: dict[str, float] = {}
+            for k, v in self.script_params.items():
+                key = str(k).strip()[:64]
+                fv = float(v)
+                if not key or not math.isfinite(fv):
+                    raise ValueError(f"Invalid script_params entry: {k}={v}")
+                cleaned[key] = fv
+            self.script_params = cleaned
         return self
 
 
@@ -475,11 +485,24 @@ class Simulation(Strict):
     outlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
     dimension: Literal["2D", "3D"] = "2D"
     mesh_level: int | None = Field(default=None, ge=1, le=9)
+    inlet_mode: Literal["flow_rate", "pressure"] = "flow_rate"
+    inlet_pressure_pa: list[Annotated[float, Field(ge=-1e7, le=1e7, allow_inf_nan=False)]] | None = Field(
+        default=None, min_length=1, max_length=16
+    )
+    shallow_channel: bool = False
     single_unit_only: bool | None = None
 
     @model_validator(mode="after")
     def check_port_flow_match(self):
-        if self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_flow_ul_min):
+        if self.inlet_mode == "pressure":
+            if not self.inlet_pressure_pa:
+                raise ValueError("inlet_pressure_pa is required when inlet_mode='pressure'")
+            if self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_pressure_pa):
+                raise ValueError(
+                    f"inlet_port_names count ({len(self.inlet_port_names)}) must match "
+                    f"inlet_pressure_pa count ({len(self.inlet_pressure_pa)})"
+                )
+        elif self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_flow_ul_min):
             raise ValueError(
                 f"inlet_port_names count ({len(self.inlet_port_names)}) must match "
                 f"inlet_flow_ul_min count ({len(self.inlet_flow_ul_min)})"
@@ -667,8 +690,13 @@ class Design(Strict):
                         "Transition slope exceeds channel length; increase transition_angle_deg or arm length"
                     )
 
-        if self.simulation and len(self.simulation.inlet_flow_ul_min) != (2 if branch else 1):
-            raise ValueError("Provide one flow rate per inlet, in port order")
+        if self.simulation:
+            expected_inlets = 2 if branch else 1
+            if self.simulation.inlet_mode == "pressure":
+                if len(self.simulation.inlet_pressure_pa or []) != expected_inlets:
+                    raise ValueError("Provide one inlet pressure per inlet, in port order")
+            elif len(self.simulation.inlet_flow_ul_min) != expected_inlets:
+                raise ValueError("Provide one flow rate per inlet, in port order")
         return self
 
 
@@ -676,7 +704,7 @@ class ProjectInput(Strict):
     name: str = Field(min_length=1, max_length=120)
 
 
-AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "audit", "analysis"]
+AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "analysis"]
 ReasoningDepth = Literal["auto", "off", "low", "medium", "high"]
 
 
@@ -685,10 +713,10 @@ class RunInput(Strict):
     thread_id: ID | None = None
     parent_version_id: ID | None = None
     model_config_id: ID | None = None
-    agent_mode: Literal["subagents", "team"] = "subagents"
     agent_models: dict[AgentRole, str] = Field(default_factory=dict)
     model: str | None = Field(default=None, min_length=1, max_length=200)
     reasoning_effort: ReasoningDepth = "auto"
+    review_level: Literal["fast", "standard", "strict"] = "standard"
 
 
 class Decision(Strict):
